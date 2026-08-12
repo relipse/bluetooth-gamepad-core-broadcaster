@@ -44,8 +44,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pip download vgamepad --no-deps --no-binary :all: -d vgsrc
-          tar -xzf vgsrc/vgamepad-*.tar.gz -C vgsrc
+          mkdir -p vgsrc
+          # Even `pip download` hangs: setup.py runs the installer during
+          # metadata generation, so pip must never touch this sdist. Fetch it
+          # straight from PyPI instead.
+          URL=$(python -c "import json,urllib.request; d=json.load(urllib.request.urlopen('https://pypi.org/pypi/vgamepad/json')); print(next(u['url'] for u in d['urls'] if u['packagetype']=='sdist'))")
+          echo "sdist: $URL"
+          curl -sSL "$URL" -o vgsrc/vgamepad.tar.gz
+          tar -xzf vgsrc/vgamepad.tar.gz -C vgsrc
           SITE=$(python -c "import site; print(site.getsitepackages()[0])")
           cp -r vgsrc/vgamepad-*/vgamepad "$SITE/"
           python -c "import vgamepad; print('vgamepad importable:', vgamepad.__file__)"
