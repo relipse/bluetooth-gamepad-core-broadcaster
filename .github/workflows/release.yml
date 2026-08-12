@@ -14,14 +14,23 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    # A hung step used to run for hours; this caps the damage.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # Must come before vgamepad. Its installer launches the ViGEmBus driver
+      # setup interactively, which blocks forever on a headless runner; with the
+      # driver already present it skips that entirely.
+      - name: Install ViGEmBus driver silently
+        run: choco install vigembus -y --no-progress --ignore-checksums
+        continue-on-error: true
+
       - name: Install dependencies
-        run: pip install pyinstaller zeroconf vgamepad
+        run: pip install pyinstaller zeroconf bleak vgamepad
 
       - name: Build executable
         run: pyinstaller --clean --noconfirm packaging/receiver.spec
@@ -42,6 +51,7 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,7 +59,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install pyinstaller zeroconf
+        run: pip install pyinstaller zeroconf bleak
 
       - name: Build helper and executable
         run: |
@@ -76,6 +86,7 @@ jobs:
 
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -85,7 +96,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y libudev-dev
-          pip install pyinstaller zeroconf evdev
+          pip install pyinstaller zeroconf bleak evdev
 
       - name: Build executable
         run: pyinstaller --clean --noconfirm packaging/receiver.spec

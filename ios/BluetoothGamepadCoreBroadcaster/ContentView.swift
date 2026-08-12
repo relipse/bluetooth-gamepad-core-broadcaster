@@ -10,9 +10,11 @@ enum Mode: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @ObservedObject var transport: Transport
+    @ObservedObject var ble: BLETransport
     @ObservedObject var reader: ControllerReader
     @ObservedObject var store: SlotStore
     @ObservedObject var monitor: MonitorService
+    @Binding var link: LinkKind
 
     @State private var mode: Mode = .broadcast
 
@@ -24,12 +26,17 @@ struct ContentView: View {
                 switch mode {
                 case .broadcast:
                     controllerSection
-                    receiversSection
+                    linkSection
+                    if link == .wifi {
+                        receiversSection
+                    } else {
+                        bluetoothSection
+                    }
                     if !store.hasExtraSlots {
                         upgradeSection
                     }
                     liveSection(reader.latest, sentLabel: "Packets sent",
-                                count: transport.sentCount)
+                                count: link == .wifi ? transport.sentCount : ble.sentCount)
                 case .monitor:
                     monitorSection
                     if monitor.receiving {
@@ -87,13 +94,56 @@ struct ContentView: View {
         switch new {
         case .broadcast:
             monitor.stop()
-            transport.start()
             reader.start()
+            // Resume whichever link is selected, not unconditionally Wi-Fi.
+            if link == .wifi { transport.start() } else { ble.start() }
         case .monitor:
             reader.stop()
             transport.stop()
+            ble.stop()
             monitor.start()
         }
+    }
+
+    private var linkSection: some View {
+        Section {
+            Picker("Link", selection: $link) {
+                ForEach(LinkKind.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        } footer: {
+            Text(link == .wifi
+                 ? "Lowest latency. Both devices must be on the same Wi‑Fi network."
+                 : "No network needed at all — connects straight to the computer. "
+                   + "Latency rises from roughly 3–10ms to 15–30ms.")
+        }
+    }
+
+    private var bluetoothSection: some View {
+        Section {
+            HStack {
+                dot(isBluetoothLive)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ble.state.label)
+                    if ble.droppedCount > 0 {
+                        Text("\(ble.droppedCount) frames dropped to keep input fresh")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("Bluetooth")
+        } footer: {
+            Text("Run the receiver with --bluetooth on each computer. "
+                 + "This is a private link, not a standard Bluetooth gamepad — "
+                 + "iOS does not allow that.")
+        }
+    }
+
+    private var isBluetoothLive: Bool {
+        if case .connected = ble.state { return true }
+        return false
     }
 
     private var monitorSection: some View {

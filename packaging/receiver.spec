@@ -36,6 +36,12 @@ elif sys.platform == "darwin":
 elif sys.platform.startswith("linux"):
     hidden += collect_submodules("evdev")
 
+# BLE transport is optional at runtime but must be bundled when present.
+try:
+    hidden += collect_submodules("bleak")
+except Exception:
+    pass
+
 a = Analysis(
     [os.path.join(RECEIVER, "receiver.py")],
     pathex=[RECEIVER],

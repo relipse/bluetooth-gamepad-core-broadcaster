@@ -29,6 +29,8 @@
 	</array>
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Sends controller input straight to your computer without needing a Wi-Fi network.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_btgamepadcore._udp</string>

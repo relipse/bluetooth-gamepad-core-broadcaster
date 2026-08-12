@@ -12,7 +12,11 @@ final class ControllerReader: ObservableObject {
     @Published private(set) var controllerName: String?
     @Published private(set) var latest = PadPacket()
 
-    private let transport: Transport
+    /// Set by the app to whichever transport is active. A closure rather than a
+    /// concrete type so Wi-Fi and Bluetooth can be swapped at runtime without
+    /// the reader knowing either exists.
+    var onFrame: ((PadPacket, Bool) -> Void)?
+
     private var keepalive: Timer?
     private var lastSent = PadPacket()
     private var observers: [NSObjectProtocol] = []
@@ -20,10 +24,6 @@ final class ControllerReader: ObservableObject {
     /// Heartbeat rate. Must stay comfortably under the receiver's --timeout
     /// (0.25s) so ordinary jitter never looks like a dropped link.
     private static let keepaliveHz = 50.0
-
-    init(transport: Transport) {
-        self.transport = transport
-    }
 
     func start() {
         let center = NotificationCenter.default
@@ -82,10 +82,10 @@ final class ControllerReader: ObservableObject {
         latest = packet
         guard packet != lastSent else { return }
         lastSent = packet
-        transport.send(packet, keepalive: false)
+        onFrame?(packet, false)
     }
 
     private func tick() {
-        transport.send(lastSent, keepalive: true)
+        onFrame?(lastSent, true)
     }
 }

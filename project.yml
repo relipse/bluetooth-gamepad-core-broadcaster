@@ -28,6 +28,9 @@ targets:
         # Both keys are mandatory. Without them Bonjour discovery silently
         # returns nothing and the UDP packets vanish with no error.
         NSLocalNetworkUsageDescription: Finds your PC to send controller input.
+        # Required for the CBPeripheralManager role used by the Bluetooth link.
+        NSBluetoothAlwaysUsageDescription: Sends controller input straight to your
+          computer without needing a Wi-Fi network.
         NSBonjourServices:
           - _btgamepadcore._udp
         UILaunchScreen: {}
