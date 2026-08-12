@@ -38,7 +38,9 @@ jobs:
       # hours. Forcing a wheel means no install-time code runs at all.
       - name: Install vgamepad from wheel only
         timeout-minutes: 8
-        run: pip install --no-input --only-binary=:all: vgamepad
+        # Quoted: ":all: vgamepad" contains a colon-space, which YAML would
+        # otherwise read as a nested mapping.
+        run: "pip install --no-input --only-binary=:all: vgamepad"
 
       - name: Build executable
         run: pyinstaller --clean --noconfirm packaging/receiver.spec
