@@ -1,0 +1,7 @@
+.venv/
+dist/
+build/
+*.xcodeproj/
+.DS_Store
+__pycache__/
+receiver/macos/vpad

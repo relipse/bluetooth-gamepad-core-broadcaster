@@ -1,0 +1,341 @@
+import StoreKit
+import SwiftUI
+
+enum Mode: String, CaseIterable, Identifiable {
+    case broadcast = "Broadcast"
+    case monitor = "Monitor"
+
+    var id: String { rawValue }
+}
+
+struct ContentView: View {
+    @ObservedObject var transport: Transport
+    @ObservedObject var reader: ControllerReader
+    @ObservedObject var store: SlotStore
+    @ObservedObject var monitor: MonitorService
+
+    @State private var mode: Mode = .broadcast
+
+    var body: some View {
+        NavigationStack {
+            List {
+                modeSection
+
+                switch mode {
+                case .broadcast:
+                    controllerSection
+                    receiversSection
+                    if !store.hasExtraSlots {
+                        upgradeSection
+                    }
+                    liveSection(reader.latest, sentLabel: "Packets sent",
+                                count: transport.sentCount)
+                case .monitor:
+                    monitorSection
+                    if monitor.receiving {
+                        liveSection(monitor.latest, sentLabel: "Packets received",
+                                    count: monitor.packets)
+                    }
+                }
+
+                footerSection
+            }
+            .navigationTitle("Broadcaster")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Restore") {
+                        Task { await store.restore() }
+                    }
+                    .disabled(store.restoreInFlight)
+                }
+            }
+            .alert(
+                "Something went wrong",
+                isPresented: Binding(
+                    get: { store.lastError != nil },
+                    set: { if !$0 { store.lastError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { store.lastError = nil }
+            } message: {
+                Text(store.lastError ?? "")
+            }
+        }
+    }
+
+    // MARK: - Sections
+
+    private var modeSection: some View {
+        Section {
+            Picker("Mode", selection: $mode) {
+                ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: mode) { _, new in switchTo(new) }
+        } footer: {
+            Text(mode == .broadcast
+                 ? "Sends this device's controller to every computer with a slot."
+                 : "Receives another device's broadcast and shows it here. "
+                   + "iOS cannot pass input to other apps, so this is a "
+                   + "diagnostic — use it to prove the link works.")
+        }
+    }
+
+    /// Only one role runs at a time. Besides being what you want, it stops the
+    /// app discovering its own Bonjour advertisement.
+    private func switchTo(_ new: Mode) {
+        switch new {
+        case .broadcast:
+            monitor.stop()
+            transport.start()
+            reader.start()
+        case .monitor:
+            reader.stop()
+            transport.stop()
+            monitor.start()
+        }
+    }
+
+    private var monitorSection: some View {
+        Section("Incoming") {
+            HStack {
+                dot(monitor.receiving)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(monitorTitle)
+                    if monitor.dropped > 0 {
+                        Text("\(monitor.dropped) malformed or out-of-order")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var monitorTitle: String {
+        switch monitor.state {
+        case .idle: return "Not listening"
+        case .failed(let why): return "Failed: \(why)"
+        case .listening:
+            if monitor.receiving {
+                return "Receiving from \(monitor.peer ?? "broadcaster")"
+            }
+            return "Listening — open the app on another device"
+        }
+    }
+
+    private var controllerSection: some View {
+        Section("Controller") {
+            HStack {
+                dot(reader.controllerName != nil)
+                Text(reader.controllerName ?? "Not connected")
+                Spacer()
+                if reader.controllerName == nil {
+                    Text("Pair in Settings")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var receiversSection: some View {
+        Section {
+            if transport.discovery == .needsLocalNetwork {
+                localNetworkHelp
+            } else if transport.receivers.isEmpty {
+                HStack {
+                    dot(false)
+                    Text(emptyDiscoveryText)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(transport.receivers) { receiver in
+                    HStack {
+                        dot(receiver.status == .ready)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(receiver.name)
+                            Text(label(for: receiver.status))
+                                .font(.caption)
+                                .foregroundStyle(
+                                    receiver.status == .noSlot ? .orange : .secondary
+                                )
+                        }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("Devices")
+                Spacer()
+                Text("\(transport.usedSlots) of \(store.slotLimit) slots")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("Any computer running the receiver appears here automatically. "
+                 + "Input is sent to all of them at once.")
+        }
+    }
+
+    private var upgradeSection: some View {
+        Section {
+            Button {
+                Task { await store.purchase() }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Add \(SlotStore.slotsPerPurchase) more slots")
+                            .bold()
+                        Text("Broadcast to \(SlotStore.freeSlots + SlotStore.slotsPerPurchase) "
+                             + "devices at once. One-time purchase.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if store.purchaseInFlight {
+                        ProgressView()
+                    } else {
+                        // Price comes from StoreKit, localized per storefront.
+                        Text(store.priceText).bold()
+                    }
+                }
+            }
+            .disabled(store.product == nil || store.purchaseInFlight)
+        }
+    }
+
+    private func liveSection(_ pad: PadPacket, sentLabel: String, count: Int) -> some View {
+        Section("Live input") {
+            HStack(spacing: 32) {
+                stick("L", x: pad.lx, y: pad.ly)
+                stick("R", x: pad.rx, y: pad.ry)
+            }
+            .frame(maxWidth: .infinity)
+            trigger("LT", value: pad.lt)
+            trigger("RT", value: pad.rt)
+            buttonGrid(pad)
+            HStack {
+                Text(sentLabel)
+                Spacer()
+                Text("\(count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private static let buttonLabels: [(PadPacket.Button, String)] = [
+        (.south, "A"), (.east, "B"), (.west, "X"), (.north, "Y"),
+        (.leftShoulder, "LB"), (.rightShoulder, "RB"),
+        (.leftStick, "LS"), (.rightStick, "RS"),
+        (.dpadUp, "↑"), (.dpadDown, "↓"), (.dpadLeft, "←"), (.dpadRight, "→"),
+        (.select, "Sel"), (.start, "St"), (.guideButton, "PS"),
+    ]
+
+    private func buttonGrid(_ pad: PadPacket) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5),
+                  spacing: 6) {
+            ForEach(Self.buttonLabels, id: \.1) { button, label in
+                let on = pad.isPressed(button)
+                Text(label)
+                    .font(.caption2.monospaced())
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                    .background(on ? Color.accentColor : Color.secondary.opacity(0.15),
+                                in: RoundedRectangle(cornerRadius: 5))
+                    .foregroundStyle(on ? .white : .secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var footerSection: some View {
+        Section {
+            Text("Keep this app in the foreground. iOS has no background mode "
+                 + "for controller input, so input stops the moment you leave.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var isMonitoring: Bool { mode == .monitor }
+
+    // MARK: - Bits
+
+    /// Shown instead of a raw NWError. The error text ("DefunctConnection") is
+    /// accurate and completely unactionable; the toggle below is the actual fix.
+    private var localNetworkHelp: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                dot(false)
+                Text("Local Network access is off")
+                    .bold()
+            }
+            Text("iOS is blocking this app from finding computers on your Wi‑Fi. "
+                 + "Turn it on, then come straight back — discovery retries on its own.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text("Settings → Privacy & Security → Local Network → Bluetooth Gamepad Core Broadcaster")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var emptyDiscoveryText: String {
+        switch transport.discovery {
+        case .idle: return "Idle"
+        case .searching: return "Looking for devices…"
+        case .needsLocalNetwork: return "Local Network access is off"
+        case .failed(let why): return "Discovery failed: \(why) — retrying…"
+        }
+    }
+
+    private func label(for status: Transport.Status) -> String {
+        switch status {
+        case .connecting: return "Connecting…"
+        case .ready: return "Receiving input"
+        case .noSlot: return "No free slot — upgrade to connect"
+        case .failed(let why): return "Failed: \(why)"
+        }
+    }
+
+    private func dot(_ ok: Bool) -> some View {
+        Circle()
+            .fill(ok ? .green : .orange)
+            .frame(width: 10, height: 10)
+    }
+
+    private func stick(_ label: String, x: Int16, y: Int16) -> some View {
+        VStack(spacing: 6) {
+            ZStack {
+                Circle().stroke(.secondary.opacity(0.35), lineWidth: 1)
+                Circle()
+                    .fill(.tint)
+                    .frame(width: 12, height: 12)
+                    .offset(
+                        x: CGFloat(x) / 32767 * 30,
+                        y: -CGFloat(y) / 32767 * 30  // +Y is up on the wire, down in SwiftUI
+                    )
+            }
+            .frame(width: 74, height: 74)
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func trigger(_ label: String, value: UInt8) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(label) \(value)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            ProgressView(value: Double(value) / 255)
+        }
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "identifier" : "7B3F1A20-4C8E-4E31-9E52-1D7A4C9B0E11",
+  "nonRenewingSubscriptions" : [
+  ],
+  "products" : [
+    {
+      "displayPrice" : "2.99",
+      "familyShareable" : false,
+      "internalID" : "4410001",
+      "localizations" : [
+        {
+          "description" : "Broadcast your controller to 6 devices at once instead of 3. One-time purchase.",
+          "displayName" : "3 Extra Device Slots",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.jameskinsman.btgamepadcore.slots3",
+      "referenceName" : "3 Extra Device Slots",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_askToBuyEnabled" : false,
+    "_storeKitErrors" : [
+    ]
+  },
+  "subscriptionGroups" : [
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

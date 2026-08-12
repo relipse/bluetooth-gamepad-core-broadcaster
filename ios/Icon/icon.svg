@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#221248"/>
+      <stop offset="0.55" stop-color="#130E30"/>
+      <stop offset="1" stop-color="#080718"/>
+    </linearGradient>
+
+    <radialGradient id="glow" cx="0.5" cy="0.46" r="0.55">
+      <stop offset="0" stop-color="#6D5BF5" stop-opacity="0.55"/>
+      <stop offset="0.6" stop-color="#4B2FB8" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#4B2FB8" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="pad" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#67E8F9"/>
+      <stop offset="0.45" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#C084FC"/>
+    </linearGradient>
+
+    <!-- The rune is cut out of the pad so the background reads through it:
+         one silhouette, one void, legible at 60px. -->
+    <mask id="rune">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <g fill="none" stroke="#000" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M512 350 L512 586"/>
+        <path d="M512 350 L600 411 L424 525"/>
+        <path d="M512 586 L600 525 L424 411"/>
+      </g>
+    </mask>
+
+    <!-- Halfpipe: the arc the signal rides across. Trimmed to a shallow sweep
+         so it stays a gesture, not a second focal point. -->
+    <linearGradient id="arc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#67E8F9" stop-opacity="0"/>
+      <stop offset="0.3" stop-color="#67E8F9" stop-opacity="0.85"/>
+      <stop offset="0.7" stop-color="#C084FC" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#C084FC" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+
+  <path d="M96 486 C150 760 316 872 512 872 C708 872 874 760 928 486"
+        fill="none" stroke="url(#arc)" stroke-width="18" stroke-linecap="round" opacity="0.55"/>
+
+  <g mask="url(#rune)">
+    <!-- Grips first, body over them: same fill, so the union is seamless. -->
+    <g fill="url(#pad)">
+      <rect x="214" y="486" width="150" height="304" rx="75"
+            transform="rotate(-23 289 638)"/>
+      <rect x="660" y="486" width="150" height="304" rx="75"
+            transform="rotate(23 735 638)"/>
+      <rect x="222" y="292" width="580" height="352" rx="136"/>
+    </g>
+  </g>
+</svg>
