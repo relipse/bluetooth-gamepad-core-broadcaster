@@ -33,14 +33,22 @@ jobs:
         timeout-minutes: 8
         run: pip install --no-input pyinstaller zeroconf bleak
 
-      # vgamepad's sdist runs the ViGEmBus installer from setup.py, which opens
-      # a UI and blocks forever on a headless runner — it hung this job for five
-      # hours. Forcing a wheel means no install-time code runs at all.
-      - name: Install vgamepad from wheel only
+      # vgamepad's setup.py runs the ViGEmBus installer, which opens a UI and
+      # blocks forever on a headless runner — it hung this job for five hours.
+      # It publishes no wheels, so --only-binary cannot avoid that. Unpacking
+      # the sdist and copying the package into site-packages installs it
+      # without executing setup.py at all. The driver itself is already present
+      # from the choco step above, so runtime behaviour is unchanged.
+      - name: Install vgamepad without running its driver installer
         timeout-minutes: 8
-        # Quoted: ":all: vgamepad" contains a colon-space, which YAML would
-        # otherwise read as a nested mapping.
-        run: "pip install --no-input --only-binary=:all: vgamepad"
+        shell: bash
+        run: |
+          set -euo pipefail
+          pip download vgamepad --no-deps --no-binary :all: -d vgsrc
+          tar -xzf vgsrc/vgamepad-*.tar.gz -C vgsrc
+          SITE=$(python -c "import site; print(site.getsitepackages()[0])")
+          cp -r vgsrc/vgamepad-*/vgamepad "$SITE/"
+          python -c "import vgamepad; print('vgamepad importable:', vgamepad.__file__)"
 
       - name: Build executable
         run: pyinstaller --clean --noconfirm packaging/receiver.spec
