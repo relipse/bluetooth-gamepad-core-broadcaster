@@ -30,7 +30,15 @@ jobs:
         continue-on-error: true
 
       - name: Install dependencies
-        run: pip install pyinstaller zeroconf bleak vgamepad
+        timeout-minutes: 8
+        run: pip install --no-input pyinstaller zeroconf bleak
+
+      # vgamepad's sdist runs the ViGEmBus installer from setup.py, which opens
+      # a UI and blocks forever on a headless runner — it hung this job for five
+      # hours. Forcing a wheel means no install-time code runs at all.
+      - name: Install vgamepad from wheel only
+        timeout-minutes: 8
+        run: pip install --no-input --only-binary=:all: vgamepad
 
       - name: Build executable
         run: pyinstaller --clean --noconfirm packaging/receiver.spec
