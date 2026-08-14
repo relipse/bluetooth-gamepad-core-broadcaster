@@ -15,6 +15,9 @@ struct PadPacket: Equatable {
     var lt: UInt8 = 0
     var rt: UInt8 = 0
 
+    /// Buttons are named by physical position, not by letter, because the
+    /// letter depends entirely on whose controller you are holding:
+    /// south is Xbox A, PlayStation ✕ and Nintendo B — all the same button.
     enum Button: Int {
         case south = 0, east, west, north
         case leftShoulder, rightShoulder
@@ -24,6 +27,83 @@ struct PadPacket: Equatable {
         case guideButton
     }
 
+    /// Which family's letters to show. Nintendo swaps A/B and X/Y relative to
+    /// Xbox, so the same physical press reads differently on an 8BitDo.
+    enum LabelStyle: String, CaseIterable, Identifiable {
+        case xbox = "Xbox"
+        case playstation = "PlayStation"
+        case nintendo = "Nintendo"
+
+        var id: String { rawValue }
+
+        /// Guessed from the controller's own name so the labels usually match
+        /// the pad in your hands without anyone touching the picker.
+        static func guessed(from name: String?) -> LabelStyle {
+            guard let name = name?.lowercased() else { return .xbox }
+            if name.contains("dualshock") || name.contains("dualsense")
+                || name.contains("playstation") { return .playstation }
+            if name.contains("8bitdo") || name.contains("sn30") || name.contains("switch")
+                || name.contains("nintendo") || name.contains("pro controller") {
+                return .nintendo
+            }
+            return .xbox
+        }
+    }
+}
+
+extension PadPacket.Button {
+    func label(_ style: PadPacket.LabelStyle) -> String {
+        switch (self, style) {
+        case (.south, .xbox): return "A"
+        case (.south, .playstation): return "✕"
+        case (.south, .nintendo): return "B"
+
+        case (.east, .xbox): return "B"
+        case (.east, .playstation): return "○"
+        case (.east, .nintendo): return "A"
+
+        case (.west, .xbox): return "X"
+        case (.west, .playstation): return "□"
+        case (.west, .nintendo): return "Y"
+
+        case (.north, .xbox): return "Y"
+        case (.north, .playstation): return "△"
+        case (.north, .nintendo): return "X"
+
+        case (.leftShoulder, .playstation): return "L1"
+        case (.leftShoulder, .nintendo): return "L"
+        case (.leftShoulder, .xbox): return "LB"
+
+        case (.rightShoulder, .playstation): return "R1"
+        case (.rightShoulder, .nintendo): return "R"
+        case (.rightShoulder, .xbox): return "RB"
+
+        case (.select, .playstation): return "Share"
+        case (.select, .nintendo): return "−"
+        case (.select, .xbox): return "Back"
+
+        case (.start, .playstation): return "Opt"
+        case (.start, .nintendo): return "+"
+        case (.start, .xbox): return "Start"
+
+        case (.leftStick, .playstation): return "L3"
+        case (.leftStick, _): return "LS"
+        case (.rightStick, .playstation): return "R3"
+        case (.rightStick, _): return "RS"
+
+        case (.guideButton, .playstation): return "PS"
+        case (.guideButton, .nintendo): return "Home"
+        case (.guideButton, .xbox): return "Guide"
+
+        case (.dpadUp, _): return "↑"
+        case (.dpadDown, _): return "↓"
+        case (.dpadLeft, _): return "←"
+        case (.dpadRight, _): return "→"
+        }
+    }
+}
+
+extension PadPacket {
     mutating func set(_ button: Button, _ pressed: Bool) {
         let bit = UInt16(1) << UInt16(button.rawValue)
         if pressed { buttons |= bit } else { buttons &= ~bit }
@@ -122,6 +202,22 @@ extension PadPacket {
         set(.guideButton, pad.buttonHome?.isPressed ?? false)
         set(.leftStick, pad.leftThumbstickButton?.isPressed ?? false)
         set(.rightStick, pad.rightThumbstickButton?.isPressed ?? false)
+    }
+}
+
+extension PadPacket {
+    /// Fallback for controllers with no sticks or triggers — a SNES-style
+    /// 8BitDo, for instance. The d-pad carries movement, which is why the macOS
+    /// receiver maps the d-pad to WASD as well as the left stick.
+    init(_ pad: GCMicroGamepad) {
+        self.init()
+        set(.dpadUp, pad.dpad.up.isPressed)
+        set(.dpadDown, pad.dpad.down.isPressed)
+        set(.dpadLeft, pad.dpad.left.isPressed)
+        set(.dpadRight, pad.dpad.right.isPressed)
+        set(.south, pad.buttonA.isPressed)
+        set(.west, pad.buttonX.isPressed)
+        set(.start, pad.buttonMenu.isPressed)
     }
 }
 

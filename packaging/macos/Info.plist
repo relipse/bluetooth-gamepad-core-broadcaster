@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>btgc-receiver</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.jameskinsman.btgamepadcore.receiver</string>
+    <key>CFBundleName</key>
+    <string>BTGC Receiver</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+
+    <!-- Without this macOS kills the process the instant it touches
+         CoreBluetooth — TCC abort, not a catchable error. A bare Mach-O has no
+         Info.plist, which is why the receiver must live inside a bundle for the
+         Bluetooth transport to work at all. -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Receives controller input from your phone over Bluetooth.</string>
+
+    <!-- Wi-Fi transport discovers broadcasters over Bonjour. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Finds your phone on the local network to receive controller input.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_btgamepadcore._udp</string>
+    </array>
+
+    <!-- No Dock icon or menu bar: this is a terminal program that happens to
+         need a bundle for its usage descriptions. -->
+    <key>LSBackgroundOnly</key>
+    <true/>
+</dict>
+</plist>

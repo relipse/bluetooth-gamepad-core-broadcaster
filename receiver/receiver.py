@@ -19,7 +19,7 @@ import sys
 import time
 
 import backends
-from packets import PACKET, VERSION, PacketSink
+from packets import PACKET, VERSION, PadRouter
 
 SERVICE_TYPE = "_btgamepadcore._udp.local."
 # Bonjour caps service types at 15 characters (RFC 6763), so the full product
@@ -45,7 +45,7 @@ def primary_ipv4() -> str:
 class UdpReceiver:
     """Wi-Fi transport. Binds a UDP port and announces it over Bonjour."""
 
-    def __init__(self, port: int, sink: PacketSink):
+    def __init__(self, port: int, sink: PadRouter):
         self.sink = sink
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -54,26 +54,42 @@ class UdpReceiver:
         self.port = self.sock.getsockname()[1]
 
     def advertise(self):
-        from zeroconf import ServiceInfo, Zeroconf
+        from zeroconf import NonUniqueNameException, ServiceInfo, Zeroconf
 
         ip = primary_ipv4()
-        info = ServiceInfo(
-            SERVICE_TYPE,
-            f"{socket.gethostname()}.{SERVICE_TYPE}",
-            addresses=[socket.inet_aton(ip)],
-            port=self.port,
-            properties={"version": str(VERSION), "pad": "x360"},
-            server=f"{socket.gethostname()}.local.",
-        )
+        host = socket.gethostname()
         zc = Zeroconf()
-        zc.register_service(info)
-        print(f"advertising {SERVICE_TYPE} at {ip}:{self.port}")
-        return zc, info
+
+        # Bonjour instance names must be unique on the network, and the bare
+        # hostname is not: a second receiver on this machine — or a stale
+        # registration from one that just exited — collides and used to kill the
+        # process with a traceback. Suffix until one sticks, which is what any
+        # well-behaved Bonjour client does.
+        for attempt in range(1, 10):
+            label = host if attempt == 1 else f"{host} ({attempt})"
+            info = ServiceInfo(
+                SERVICE_TYPE,
+                f"{label}.{SERVICE_TYPE}",
+                addresses=[socket.inet_aton(ip)],
+                port=self.port,
+                properties={"version": str(VERSION), "pad": "x360"},
+                server=f"{host}.local.",
+            )
+            try:
+                zc.register_service(info)
+            except NonUniqueNameException:
+                continue
+            print(f"advertising {label} on {SERVICE_TYPE} at {ip}:{self.port}")
+            return zc, info
+
+        zc.close()
+        raise RuntimeError(
+            f"could not claim a Bonjour name for {host}; is another receiver stuck?"
+        )
 
     def run(self) -> None:
         zc, info = self.advertise()
-        print(f"{self.sink.pad.name} ready; waiting for phone "
-              f"(timeout {self.sink.timeout}s)")
+        print(f"ready; waiting for a broadcaster (timeout {self.sink.timeout}s)")
         try:
             while True:
                 try:
@@ -85,7 +101,7 @@ class UdpReceiver:
         except KeyboardInterrupt:
             print("\nshutting down")
         finally:
-            self.sink.pad.close()
+            self.sink.close()
             zc.unregister_service(info)
             zc.close()
             self.sock.close()
@@ -111,14 +127,49 @@ def main() -> int:
     )
     ap.add_argument("-v", "--verbose", action="store_true", help="print periodic state")
     ap.add_argument(
+        "--max-pads",
+        type=int,
+        default=4,
+        help="how many virtual gamepads to create at most (default 4)",
+    )
+    ap.add_argument(
+        "--as-bluetooth",
+        action="store_true",
+        help="Linux only: appear to other devices as a real Bluetooth gamepad "
+        "instead of creating a virtual pad here. Needs root and bluetoothd -P input",
+    )
+    ap.add_argument(
+        "--bt-adapter",
+        action="append",
+        default=None,
+        metavar="HCI",
+        help="adapter for --as-bluetooth; repeat once per controller (default hci0)",
+    )
+    ap.add_argument(
         "--dry-run",
         action="store_true",
         help="decode and report but inject nothing; for testing the network path",
     )
+    ap.add_argument(
+        "--log",
+        metavar="PATH",
+        help="append output here. Needed when launched as a .app bundle, which "
+        "has no terminal attached — and on macOS the Bluetooth transport must "
+        "be launched that way so TCC attributes it to this app rather than to "
+        "whichever terminal started it.",
+    )
     args = ap.parse_args()
 
+    if args.log:
+        stream = open(args.log, "a", buffering=1)
+        sys.stdout = stream
+        sys.stderr = stream
+
     try:
-        pad = backends.detect(dry_run=args.dry_run)
+        if args.as_bluetooth:
+            make_pad = backends.bluetooth_factory(args.bt_adapter or ["hci0"])
+        else:
+            make_pad = backends.factory(dry_run=args.dry_run)
     except backends.UnsupportedPlatform as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -140,12 +191,14 @@ def main() -> int:
         )
         return 2
 
-    sink = PacketSink(pad, timeout=args.timeout, verbose=args.verbose)
+    sink = PadRouter(
+        make_pad, timeout=args.timeout, verbose=args.verbose, max_pads=args.max_pads
+    )
 
     if args.bluetooth:
         import ble
 
-        print(f"{pad.name} ready; Bluetooth transport")
+        print("ready; Bluetooth transport")
         return ble.run(sink)
 
     UdpReceiver(args.port, sink).run()

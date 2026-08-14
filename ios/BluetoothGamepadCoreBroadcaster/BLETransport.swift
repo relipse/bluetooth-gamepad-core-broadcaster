@@ -37,6 +37,13 @@ final class BLETransport: NSObject, ObservableObject {
     @Published private(set) var state: State = .idle
     @Published private(set) var sentCount = 0
     @Published private(set) var droppedCount = 0
+    /// Result of actually asking iOS to publish a standard HID gamepad service,
+    /// rather than taking the documented restriction on faith.
+    @Published private(set) var hidProbeResult: String?
+
+    /// Bluetooth SIG's Human Interface Device service. A real gamepad advertises
+    /// this; a host recognises it with no extra software.
+    nonisolated static let hidServiceUUID = CBUUID(string: "1812")
 
     private var manager: CBPeripheralManager?
     private var characteristic: CBMutableCharacteristic?
@@ -120,6 +127,13 @@ extension BLETransport: CBPeripheralManagerDelegate {
         peripheral.add(service)
         self.characteristic = characteristic
 
+        // Ask iOS to publish a real HID gamepad service. If this ever succeeds,
+        // the phone could act as a genuine Bluetooth controller and none of the
+        // receiver software would be needed. The delegate records what actually
+        // happens so the answer is measured, not assumed.
+        let hid = CBMutableService(type: Self.hidServiceUUID, primary: true)
+        peripheral.add(hid)
+
         // The service UUID must be advertised: iOS only includes the local name
         // while the app is foregrounded, so the receiver matches on the UUID.
         peripheral.startAdvertising([
@@ -154,5 +168,22 @@ extension BLETransport: CBPeripheralManagerDelegate {
 
     nonisolated func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
         Task { @MainActor in self.backpressured = false }
+    }
+
+    nonisolated func peripheralManager(
+        _ peripheral: CBPeripheralManager,
+        didAdd service: CBService,
+        error: Error?
+    ) {
+        guard service.uuid == Self.hidServiceUUID else { return }
+        Task { @MainActor in
+            if let error {
+                self.hidProbeResult = "iOS refused the HID gamepad service: "
+                    + error.localizedDescription
+            } else {
+                self.hidProbeResult = "iOS ACCEPTED the HID service — "
+                    + "a real Bluetooth controller may be possible."
+            }
+        }
     }
 }

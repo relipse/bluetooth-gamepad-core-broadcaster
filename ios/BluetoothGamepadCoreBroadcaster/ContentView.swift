@@ -17,6 +17,7 @@ struct ContentView: View {
     @Binding var link: LinkKind
 
     @State private var mode: Mode = .broadcast
+    @State private var labelStyle: PadPacket.LabelStyle = .xbox
 
     var body: some View {
         NavigationStack {
@@ -48,6 +49,11 @@ struct ContentView: View {
                 footerSection
             }
             .navigationTitle("Broadcaster")
+            // Follow the pad in your hands, but leave the picker free so a
+            // guess that lands wrong is one tap to correct.
+            .onChange(of: reader.controllerName) { _, name in
+                labelStyle = PadPacket.LabelStyle.guessed(from: name)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Restore") {
@@ -132,6 +138,11 @@ struct ContentView: View {
                     }
                 }
             }
+            if let probe = ble.hidProbeResult {
+                Text(probe)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             Text("Bluetooth")
         } footer: {
@@ -175,23 +186,57 @@ struct ContentView: View {
     }
 
     private var controllerSection: some View {
-        Section("Controller") {
-            HStack {
-                dot(reader.controllerName != nil)
-                Text(reader.controllerName ?? "Not connected")
-                Spacer()
-                if reader.controllerName == nil {
+        Section {
+            if reader.pads.isEmpty {
+                HStack {
+                    dot(false)
+                    Text("Not connected")
+                    Spacer()
                     Text("Pair in Settings")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            } else {
+                // Only worth a picker when there is a choice to make.
+                if reader.pads.count > 1 {
+                    Picker("Broadcasting", selection: $reader.selected) {
+                        ForEach(reader.pads) { Text($0.name).tag($0.id) }
+                    }
+                }
+                HStack {
+                    dot(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(reader.controllerName ?? "Controller")
+                        if let note = reader.unsupportedNote {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("Controller")
+                Spacer()
+                if reader.pads.count > 1 {
+                    Text("\(reader.pads.count) paired")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            if reader.pads.count > 1 {
+                Text("One controller is broadcast at a time. Sending several at "
+                     + "once needs a controller index in the packet, and one "
+                     + "virtual pad per index on the receiver.")
             }
         }
     }
 
     private var receiversSection: some View {
         Section {
-            if transport.discovery == .needsLocalNetwork {
+            if transport.discovery == .needsLocalNetwork || transport.searchStale {
                 localNetworkHelp
             } else if transport.receivers.isEmpty {
                 HStack {
@@ -265,6 +310,10 @@ struct ContentView: View {
             trigger("LT", value: pad.lt)
             trigger("RT", value: pad.rt)
             buttonGrid(pad)
+            Picker("Labels", selection: $labelStyle) {
+                ForEach(PadPacket.LabelStyle.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
             HStack {
                 Text(sentLabel)
                 Spacer()
@@ -275,18 +324,21 @@ struct ContentView: View {
         }
     }
 
-    private static let buttonLabels: [(PadPacket.Button, String)] = [
-        (.south, "A"), (.east, "B"), (.west, "X"), (.north, "Y"),
-        (.leftShoulder, "LB"), (.rightShoulder, "RB"),
-        (.leftStick, "LS"), (.rightStick, "RS"),
-        (.dpadUp, "↑"), (.dpadDown, "↓"), (.dpadLeft, "←"), (.dpadRight, "→"),
-        (.select, "Sel"), (.start, "St"), (.guideButton, "PS"),
+    /// Display order only. Which letter each position shows depends on the
+    /// label style — south is Xbox A, PlayStation ✕ and Nintendo B.
+    private static let buttonOrder: [PadPacket.Button] = [
+        .south, .east, .west, .north,
+        .leftShoulder, .rightShoulder,
+        .leftStick, .rightStick,
+        .dpadUp, .dpadDown, .dpadLeft, .dpadRight,
+        .select, .start, .guideButton,
     ]
 
     private func buttonGrid(_ pad: PadPacket) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5),
                   spacing: 6) {
-            ForEach(Self.buttonLabels, id: \.1) { button, label in
+            ForEach(Self.buttonOrder, id: \.rawValue) { button in
+                let label = button.label(labelStyle)
                 let on = pad.isPressed(button)
                 Text(label)
                     .font(.caption2.monospaced())
@@ -318,11 +370,19 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 dot(false)
-                Text("Local Network access is off")
+                Text(transport.discovery == .needsLocalNetwork
+                     ? "Local Network access is off"
+                     : "No computers found")
                     .bold()
             }
-            Text("iOS is blocking this app from finding computers on your Wi‑Fi. "
-                 + "Turn it on, then come straight back — discovery retries on its own.")
+            Text("Almost always Local Network access. When it is off iOS returns "
+                 + "no results and no error, so this looks identical to an empty "
+                 + "network. Turn it on and come straight back — discovery "
+                 + "retries on its own.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text("If it is already on, check the phone is on the same Wi‑Fi as "
+                 + "the computer, and not on cellular or a guest network.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Text("Settings → Privacy & Security → Local Network → Bluetooth Gamepad Core Broadcaster")

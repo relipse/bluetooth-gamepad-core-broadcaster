@@ -72,6 +72,26 @@ All platforms accept:
 - `-v` periodic state dump, useful for confirming axes and buttons map right
 - `--dry-run` decode and report but inject nothing
 
+## Desktop broadcaster
+
+For the controllers a phone cannot reach — anything wired over USB, plus
+Bluetooth pads iOS does not support. Runs on the machine the controllers are
+attached to and sends them all out at once.
+
+```
+pip install pygame zeroconf
+python broadcaster/broadcaster.py --list    # what's attached, what's listening
+python broadcaster/broadcaster.py -v        # broadcast to every receiver found
+```
+
+Each controller gets its own index, so a receiver presents one virtual gamepad
+per pad — four DualShocks on a laptop become four gamepads on the PC across the
+room. Controllers can be plugged and unplugged while it runs.
+
+SDL, through pygame, does the hard part: it normalises Xbox, PlayStation, Switch
+and generic HID pads onto one button layout, wired or wireless, on all three
+desktop platforms.
+
 ## Testing without a controller
 
 `receiver/testbroadcast.py` impersonates the phone: it discovers receivers and

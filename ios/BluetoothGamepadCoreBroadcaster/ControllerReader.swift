@@ -3,14 +3,32 @@ import Foundation
 import GameController
 import UIKit
 
-/// Reads the paired DualShock/DualSense via GameController and pushes state to
-/// the Transport. The pad is paired in Settings → Bluetooth; this app never
-/// touches a Bluetooth API, which is the only reason any of this is possible
-/// on iOS.
+/// Reads paired controllers and pushes frames to whichever transport is active.
+///
+/// iOS holds several paired pads at once, so all of them are listed and one is
+/// broadcast at a time. Sending them all simultaneously would need a controller
+/// index in the packet header — a protocol change, and one virtual pad per index
+/// on the receiver.
+///
+/// The app never touches a Bluetooth API for this: iOS pairs the pad in Settings
+/// and hands over clean input. That is the only reason any of it works.
 @MainActor
 final class ControllerReader: ObservableObject {
+    struct Pad: Identifiable, Equatable {
+        let id: Int
+        let name: String
+        let supported: Bool
+    }
+
+    @Published private(set) var pads: [Pad] = []
     @Published private(set) var controllerName: String?
+    /// Set when a pad is paired but exposes no profile we can read.
+    @Published private(set) var unsupportedNote: String?
     @Published private(set) var latest = PadPacket()
+
+    @Published var selected: Int = 0 {
+        didSet { if selected != oldValue { attachSelected() } }
+    }
 
     /// Set by the app to whichever transport is active. A closure rather than a
     /// concrete type so Wi-Fi and Bluetooth can be swapped at runtime without
@@ -20,28 +38,28 @@ final class ControllerReader: ObservableObject {
     private var keepalive: Timer?
     private var lastSent = PadPacket()
     private var observers: [NSObjectProtocol] = []
+    private var controllers: [GCController] = []
 
-    /// Heartbeat rate. Must stay comfortably under the receiver's --timeout
+    /// Heartbeat rate. Must stay comfortably under the receivers' timeout
     /// (0.25s) so ordinary jitter never looks like a dropped link.
     private static let keepaliveHz = 50.0
 
     func start() {
+        guard observers.isEmpty else { return }
+
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) {
-                [weak self] note in
-                guard let controller = note.object as? GCController else { return }
-                Task { @MainActor in self?.attach(controller) }
+                [weak self] _ in
+                Task { @MainActor in self?.refresh() }
             },
             center.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) {
                 [weak self] _ in
-                Task { @MainActor in self?.detach() }
+                Task { @MainActor in self?.refresh() }
             },
         ]
 
-        if let existing = GCController.controllers().first {
-            attach(existing)
-        }
+        refresh()
 
         // No background mode exists for controller input; the app must stay
         // foregrounded with the screen awake.
@@ -59,23 +77,69 @@ final class ControllerReader: ObservableObject {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         UIApplication.shared.isIdleTimerDisabled = false
-        detach()
+        detachAll()
+        controllers.removeAll()
+        pads.removeAll()
+        controllerName = nil
     }
 
-    private func attach(_ controller: GCController) {
-        guard let pad = controller.extendedGamepad else { return }
+    private func refresh() {
+        detachAll()
+        controllers = GCController.controllers()
+
+        pads = controllers.enumerated().map { index, controller in
+            Pad(
+                id: index,
+                name: controller.vendorName ?? "Controller \(index + 1)",
+                supported: Self.readable(controller) != nil
+            )
+        }
+
+        if selected >= controllers.count { selected = max(0, controllers.count - 1) }
+        attachSelected()
+    }
+
+    /// Prefer the full profile, but fall back so a d-pad-only pad — an 8BitDo
+    /// SNES-style controller, say — still works instead of silently never
+    /// appearing.
+    private static func readable(_ controller: GCController) -> GCPhysicalInputProfile? {
+        controller.extendedGamepad ?? controller.microGamepad
+    }
+
+    private func attachSelected() {
+        detachAll()
+
+        guard controllers.indices.contains(selected) else {
+            controllerName = nil
+            unsupportedNote = nil
+            push(PadPacket())
+            return
+        }
+
+        let controller = controllers[selected]
         controllerName = controller.vendorName ?? "Controller"
 
-        pad.valueChangedHandler = { [weak self] gamepad, _ in
-            Task { @MainActor in self?.push(PadPacket(gamepad)) }
+        if let extended = controller.extendedGamepad {
+            unsupportedNote = nil
+            extended.valueChangedHandler = { [weak self] gamepad, _ in
+                Task { @MainActor in self?.push(PadPacket(gamepad)) }
+            }
+        } else if let micro = controller.microGamepad {
+            unsupportedNote = "Basic profile: d-pad and two buttons only."
+            micro.valueChangedHandler = { [weak self] gamepad, _ in
+                Task { @MainActor in self?.push(PadPacket(gamepad)) }
+            }
+        } else {
+            unsupportedNote = "This controller exposes no profile iOS can read."
+            push(PadPacket())
         }
     }
 
-    private func detach() {
-        controllerName = nil
-        // Send one neutral frame so the PC releases anything held at the moment
-        // the pad died, rather than waiting out the receiver timeout.
-        push(PadPacket())
+    private func detachAll() {
+        for controller in controllers {
+            controller.extendedGamepad?.valueChangedHandler = nil
+            controller.microGamepad?.valueChangedHandler = nil
+        }
     }
 
     private func push(_ packet: PadPacket) {

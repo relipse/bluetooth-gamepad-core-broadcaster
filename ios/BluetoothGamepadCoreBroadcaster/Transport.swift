@@ -60,6 +60,14 @@ final class Transport: ObservableObject {
     private var seq: UInt32 = 0
     private var retries = 0
     private var wantsDiscovery = false
+    private var staleTimer: Timer?
+
+    /// True once browsing has run a while with nothing found. A denied Local
+    /// Network permission usually produces exactly this — no results and no
+    /// error — so silence is the only signal there is.
+    @Published private(set) var searchStale = false
+
+    private static let staleAfter: TimeInterval = 8
 
     func start() {
         wantsDiscovery = true
@@ -92,6 +100,15 @@ final class Transport: ObservableObject {
         }
         browser.start(queue: .main)
         self.browser = browser
+
+        staleTimer?.invalidate()
+        staleTimer = Timer.scheduledTimer(withTimeInterval: Self.staleAfter, repeats: false) {
+            [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.receivers.isEmpty else { return }
+                self.searchStale = true
+            }
+        }
     }
 
     /// A dead NWBrowser never recovers on its own, so rebuild it. Without this a
@@ -132,6 +149,9 @@ final class Transport: ObservableObject {
     func stop() {
         wantsDiscovery = false
         retries = 0
+        staleTimer?.invalidate()
+        staleTimer = nil
+        searchStale = false
         browser?.cancel()
         browser = nil
         connections.values.forEach { $0.cancel() }
@@ -164,6 +184,7 @@ final class Transport: ObservableObject {
         }
         order.removeAll { !seen.contains($0) }
 
+        if !order.isEmpty { searchStale = false }
         reconcile()
     }
 

@@ -24,7 +24,7 @@ _KEY = {
     "1": 18, "2": 19, "3": 20, "4": 21,
 }
 
-# Wire bit -> key name. The left stick and triggers are handled separately.
+# Wire bit -> key name. Sticks, triggers and the d-pad are handled separately.
 DEFAULT_BUTTON_KEYS = {
     0: "space",    # south
     1: "c",        # east
@@ -36,8 +36,12 @@ DEFAULT_BUTTON_KEYS = {
     7: "escape",   # start
     8: "shift",    # left stick click
     9: "c",        # right stick click
-    10: "1", 11: "2", 12: "3", 13: "4",   # dpad
 }
+
+# The d-pad drives movement alongside the left stick, rather than sitting on
+# number keys. A SNES-style pad has no sticks at all, so without this it cannot
+# move; a pad with sticks rarely uses both at once, so nothing is lost.
+DPAD_MOVEMENT = {10: "w", 11: "s", 12: "a", 13: "d"}
 
 _HID_TAP = 0          # kCGHIDEventTap
 _MOUSE_MOVED = 5      # kCGEventMouseMoved
@@ -131,11 +135,17 @@ class KeyboardMouseMapper:
 
     def apply(self, buttons: int, lx: int, ly: int, rx: int, ry: int,
               lt: int, rt: int) -> None:
-        # Left stick -> WASD. Digital, because CGEvent has no analog axis.
-        self._set_key("w", ly > self.deadzone)
-        self._set_key("s", ly < -self.deadzone)
-        self._set_key("d", lx > self.deadzone)
-        self._set_key("a", lx < -self.deadzone)
+        # Left stick or d-pad -> WASD. Digital, because CGEvent has no analog
+        # axis. Either source can assert a direction, so a stickless pad works.
+        up = ly > self.deadzone or bool(buttons & (1 << 10))
+        down = ly < -self.deadzone or bool(buttons & (1 << 11))
+        left = lx < -self.deadzone or bool(buttons & (1 << 12))
+        right = lx > self.deadzone or bool(buttons & (1 << 13))
+
+        self._set_key("w", up)
+        self._set_key("s", down)
+        self._set_key("a", left)
+        self._set_key("d", right)
 
         # Right stick -> relative mouse. This one keeps its analog range:
         # the cube curve gives fine aim near centre and fast turns at the edge.

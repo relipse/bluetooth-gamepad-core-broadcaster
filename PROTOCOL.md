@@ -17,7 +17,7 @@ Python struct format: `<HBBIHhhhhBB`
 |--------|------|-----------|----------------------------------------------|
 | 0      | u16  | `magic`   | `0x4250` ("PB"). Anything else is discarded. |
 | 2      | u8   | `version` | `1`.                                         |
-| 3      | u8   | `flags`   | bit0 = keepalive (state unchanged).          |
+| 3      | u8   | `flags`   | bit0 = keepalive; bits 4-7 = controller index |
 | 4      | u32  | `seq`     | Monotonic. Wraps. Used to drop stale packets.|
 | 8      | u16  | `buttons` | Bitmask, see below.                          |
 | 10     | i16  | `lx`      | Left stick X, -32767..32767, +X = right.     |
@@ -56,6 +56,25 @@ The phone sends on every input change, plus a keepalive at 50 Hz when idle.
 If the receiver sees no valid packet for `--timeout` seconds (default 0.25) it
 zeroes the virtual pad, so a dropped Wi-Fi link cannot leave a stick jammed or
 a trigger held down.
+
+## Versions and the controller index
+
+**v1** — 20 bytes, one controller. What the iOS app sends.
+
+**v2** — same 20 bytes, with a controller index packed into the high nibble of
+`flags`. The desktop broadcaster sends this so a machine with several pads
+attached drives several virtual gamepads on each receiver.
+
+Putting the index in spare `flags` bits rather than adding a field keeps the
+packet exactly 20 bytes and the struct format unchanged. Receivers accept both
+versions; a v1 frame is treated as controller 0, so the iOS app needed no change.
+
+Each index is an independent stream: its own sequence number, its own liveness
+timeout, its own virtual pad. One controller going quiet re-centres only itself.
+
+Sixteen indices fit in four bits. Receivers default to a limit of four
+(`--max-pads`), because creating idle virtual gamepads the OS then advertises to
+every game is worse than refusing the extras.
 
 ## Stale packet handling
 

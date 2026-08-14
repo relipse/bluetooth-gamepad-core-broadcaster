@@ -298,6 +298,38 @@ class MacOSKeyboardMouseBackend(PadBackend):
         self._mapper.release_all()
 
 
+class BluetoothGamepadBackend(PadBackend):
+    """Re-emit input as a real Bluetooth gamepad. Linux only.
+
+    The output side of the project rather than the input side: instead of
+    creating a virtual pad for *this* machine, it makes this machine appear as a
+    controller to some *other* device — a Mac, a PC, a phone, a TV — with no
+    software installed there.
+
+    One Bluetooth radio can only be one controller, so each pad index needs its
+    own adapter (hci0, hci1, …).
+    """
+
+    name = "Linux / Bluetooth HID (appears as a real gamepad)"
+
+    def __init__(self, adapter: str = "hci0", label: str = "BTGC Gamepad"):
+        import btgadget
+
+        self._gadget = btgadget.BluetoothGamepad(adapter=adapter, name=label)
+        self._gadget.start()
+        self.name = f"Bluetooth HID gamepad on {adapter}"
+
+    def apply(self, buttons, lx, ly, rx, ry, lt, rt) -> None:
+        self._gadget.send(buttons, lx, ly, rx, ry, lt, rt)
+
+    def neutral(self) -> None:
+        self._gadget.send(0, 0, 0, 0, 0, 0, 0)
+
+    def close(self) -> None:
+        self.neutral()
+        self._gadget.stop()
+
+
 class NullBackend(PadBackend):
     """Decodes and reports, but injects nothing.
 
@@ -330,6 +362,62 @@ by a normal app. Accessibility services can inject taps and keys but not
 absolute axes, so they cannot express a thumbstick.
 
 On a rooted device the Linux backend works as-is. See PLATFORMS.md."""
+
+
+def bluetooth_factory(adapters: list[str]):
+    """`make(index) -> BluetoothGamepadBackend`, one adapter per controller.
+
+    A radio has one Bluetooth address and a host identifies controllers by
+    address, so two emulated pads cannot share one adapter. Extra controllers
+    are refused rather than silently merged into one.
+    """
+    if platform.system() != "Linux":
+        raise UnsupportedPlatform(
+            "Acting as a Bluetooth gamepad needs Linux. macOS and Windows have no\n"
+            "API for the HID peripheral role — the same restriction that stops the\n"
+            "iPhone doing it. See PLATFORMS.md."
+        )
+
+    def make(index: int):
+        if index >= len(adapters):
+            print(
+                f"pad {index}: no Bluetooth adapter left for it. One radio can only "
+                f"be one controller; pass --bt-adapter once per pad "
+                f"(currently: {', '.join(adapters)})."
+            )
+            return None
+        return BluetoothGamepadBackend(adapters[index], f"BTGC Gamepad {index + 1}")
+
+    return make
+
+
+def factory(dry_run: bool = False):
+    """Return `make(index) -> PadBackend`, one virtual pad per controller.
+
+    Windows and Linux create a genuinely separate pad per index. macOS cannot:
+    CGEvent synthesises keyboard and mouse for the whole machine, and a second
+    controller typing into the same window is worse than useless — so only pad 0
+    injects there.
+    """
+    system = platform.system()
+
+    if dry_run:
+        return lambda index: NullBackend()
+
+    if system == "Darwin":
+        primary = detect()
+
+        def make_darwin(index: int):
+            if index == 0:
+                return primary
+            print(f"pad {index}: ignored — macOS drives keyboard and mouse, "
+                  "which only one controller can meaningfully share")
+            return NullBackend()
+
+        return make_darwin
+
+    # Each call builds a new device, so index N becomes virtual gamepad N.
+    return lambda index: detect()
 
 
 def detect(dry_run: bool = False) -> PadBackend:

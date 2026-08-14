@@ -1,7 +1,7 @@
 """Bluetooth LE transport: connect to the phone directly, no Wi-Fi involved.
 
 The phone advertises a custom GATT service and pushes input frames as
-notifications; this connects as a central and feeds them to the same PacketSink
+notifications; this connects as a central and feeds them to the same PadRouter
 the UDP path uses.
 
 Why not just be a Bluetooth gamepad? iOS refuses to advertise the HID-over-GATT
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 
-from packets import BLE_INPUT_CHAR_UUID, BLE_NAME_PREFIX, BLE_SERVICE_UUID, PacketSink
+from packets import BLE_INPUT_CHAR_UUID, BLE_NAME_PREFIX, BLE_SERVICE_UUID, PadRouter
 
 
 async def _find(timeout: float):
@@ -40,7 +40,7 @@ async def _find(timeout: float):
     return device
 
 
-async def _session(sink: PacketSink, timeout: float) -> bool:
+async def _session(sink: PadRouter, timeout: float) -> bool:
     """One connect-and-stream cycle. Returns True if we ever connected."""
     from bleak import BleakClient
 
@@ -77,16 +77,17 @@ async def _session(sink: PacketSink, timeout: float) -> bool:
     return True
 
 
-async def _run(sink: PacketSink, scan_timeout: float, reconnect: bool) -> int:
+async def _run(sink: PadRouter, scan_timeout: float, reconnect: bool) -> int:
     while True:
         try:
             await _session(sink, scan_timeout)
         except Exception as exc:
             print(f"bluetooth error: {exc}")
 
-        # Whatever happened, the pad must not stay where it was.
-        sink.pad.neutral()
-        sink.connected = False
+        # Whatever happened, no pad may stay where it was.
+        for state in sink.pads.values():
+            state.backend.neutral()
+            state.connected = False
 
         if not reconnect:
             return 0
@@ -94,7 +95,7 @@ async def _run(sink: PacketSink, scan_timeout: float, reconnect: bool) -> int:
         await asyncio.sleep(3.0)
 
 
-def run(sink: PacketSink, scan_timeout: float = 12.0, reconnect: bool = True) -> int:
+def run(sink: PadRouter, scan_timeout: float = 12.0, reconnect: bool = True) -> int:
     try:
         import bleak  # noqa: F401
     except ImportError:
@@ -107,4 +108,4 @@ def run(sink: PacketSink, scan_timeout: float = 12.0, reconnect: bool = True) ->
         print("\nshutting down")
         return 0
     finally:
-        sink.pad.close()
+        sink.close()
