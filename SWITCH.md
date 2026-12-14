@@ -82,6 +82,15 @@ particular game. Ctrl+1 to Ctrl+9 picks the controller.
 The Switch sees a stick, not a mouse, so aiming cannot turn faster than the game's
 own limit. Raise the camera sensitivity in the game first, then the mouse speed.
 
+### An extra mouse, also over Bluetooth
+
+1. Open **Find controllers**, press **Find another** if it is not searching, and put the
+   mouse in pairing mode (hold its Bluetooth or Connect button).
+2. In a controller's tab choose the mouse next to **Broadcast** ("... only"), then press
+   **Play with this mouse** or F12. Only that mouse is taken; the other mouse and the
+   keyboard stay with the computer. F12 or Esc three times on any keyboard stops it.
+3. To play with one keyboard and that mouse, choose the keyboard, then the mouse beside it.
+
 ## How many controllers
 
 One for each Bluetooth radio, with no limit in the program (a Switch accepts 8): a

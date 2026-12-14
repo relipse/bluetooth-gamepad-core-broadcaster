@@ -82,7 +82,50 @@ class Finding(unittest.TestCase):
             self.assertEqual(is_gamepad({"Name": name, "Class": device_class}), expected, name)
 
 
+    def test_is_mouse(self):
+        from bluez import is_gamepad, is_keyboard, is_mouse
+        for device, expected in (
+                ({"Class": 0x002580}, (False, True, False)),
+                ({"Class": 0x002540}, (False, False, True)),
+                ({"Class": 0x002508}, (True, False, False)),
+                ({"Appearance": 0x03C2}, (False, True, False)),     # Bluetooth LE
+                ({"Icon": "input-mouse"}, (False, True, False)),
+                ({"Class": 0x38010C}, (False, False, False))):
+            self.assertEqual((is_gamepad(device), is_mouse(device), is_keyboard(device)),
+                             expected, device)
+
+
 class Inputs(unittest.TestCase):
+    def test_extra_mouse(self):
+        from evdev import ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import Desk, Inputs as Shared, desk_kind
+        typing, click, move = {e.KEY_A, e.KEY_Z, e.KEY_SPACE}, {e.BTN_LEFT}, [e.REL_X, e.REL_Y]
+        for args, kind in (
+                (("MX Master 3", e.BUS_BLUETOOTH, typing | click, move), "mouse"),
+                (("Keyboard K400", e.BUS_USB, typing | click, move), "keyboard"),
+                (("AT keyboard", e.BUS_I8042, typing, []), "keyboard"),
+                (("USB Mouse", e.BUS_USB, click, move), "mouse"),
+                (("Touchpad", e.BUS_USB, click, []), None)):
+            self.assertEqual(desk_kind(*args), kind, args[0])
+
+        shared = Shared(log=lambda text: None)
+        keyboard, own, extra = (shared.desks.setdefault(i, Desk(i, kind, i)) for i, kind in (
+            ("k", "keyboard"), ("m", "mouse"), ("bt", "mouse")))
+        self.assertIn("bt", [d["id"] for d in shared.devices()])
+        shared.route(0, "bt")
+        shared.want_capture = True
+        shared._apply_capture()
+        self.assertEqual((keyboard.grabbed, own.grabbed, extra.grabbed), (False, False, True))
+        for desk in (own, extra):
+            shared._key(NS(type=e.EV_KEY, code=e.BTN_LEFT if desk is extra else e.BTN_RIGHT,
+                           value=1), desk)
+        self.assertEqual(shared.state()[0], {"ZR"}, "only the extra mouse plays")
+        for _ in range(3):
+            shared._key(NS(type=e.EV_KEY, code=e.KEY_ESC, value=1), keyboard)
+        shared._apply_capture()
+        self.assertFalse(shared.captured or extra.grabbed, "Esc on the free keyboard")
+
     def test_keyboard(self):
         from evdev import ecodes as e
         from inputs import KEYBOARD_MAPPING, STICK_TARGETS, keyboard_state

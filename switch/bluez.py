@@ -132,6 +132,10 @@ class _Agent(dbus.service.Object):
     @dbus.service.method("org.bluez.Agent1", in_signature="ou", out_signature="")
     def RequestConfirmation(self, device, passkey): pass
 
+    @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="s")
+    def RequestPinCode(self, device):
+        return "0000"                   # what old mice, with no way to type, expect
+
     @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="")
     def RequestAuthorization(self, device): pass
 
@@ -346,11 +350,12 @@ class Adapter:
         return found
 
     def gamepad(self, address: str) -> dict | None:
-        """A gamepad paired with this radio, by address. None for a console."""
+        """A gamepad, mouse or keyboard paired with this radio. None for a console."""
         with self.bluetooth.lock:
             device = self.bluetooth.objects().get(
                 f"{self.path}/dev_{address.replace(':', '_')}", {}).get("org.bluez.Device1")
-        return device if device and device.get("Bonded") and is_gamepad(device) else None
+        return device if device and device.get("Bonded") and (
+            is_gamepad(device) or is_mouse(device) or is_keyboard(device)) else None
 
     def forget(self, address: str) -> None:
         path = f"{self.path}/dev_{address.replace(':', '_')}"
@@ -380,8 +385,20 @@ def is_gamepad(device: dict) -> bool:
             or device.get("Icon") == "input-gaming" or device.get("Appearance") == 0x03C4)
 
 
+def is_mouse(device: dict) -> bool:
+    device_class = int(device.get("Class", 0))
+    return ((device_class >> 8) & 0x1F == 5 and (device_class >> 6) & 3 == 2
+            or device.get("Icon") == "input-mouse" or device.get("Appearance") == 0x03C2)
+
+
+def is_keyboard(device: dict) -> bool:
+    device_class = int(device.get("Class", 0))
+    return ((device_class >> 8) & 0x1F == 5 and bool((device_class >> 6) & 1)
+            or device.get("Icon") == "input-keyboard" or device.get("Appearance") == 0x03C1)
+
+
 class Receiver(Adapter):
-    """A radio that wireless gamepads connect to, as on any computer.
+    """A radio that wireless gamepads and mice connect to, as on any computer.
 
     It can be `shared` with an Adapter that broadcasts on the same radio, which
     then decides what it looks like. `playing` says whether that is in a game,
@@ -414,6 +431,7 @@ class Receiver(Adapter):
         self._search_until = 0.0
         self._attempts: dict[str, int] = {}
         self._last_connected: dict[str, float] = {}
+        self._refused: dict[str, int] = {}      # paired mice that would not connect
 
     def search(self, seconds: float = 60) -> None:
         """Look for more, even though a gamepad is already connected."""
@@ -421,7 +439,7 @@ class Receiver(Adapter):
         self._search_until = time.monotonic() + seconds
 
     def run(self, ignore: set[str], log, stopping) -> None:
-        """Find, pair and reconnect gamepads until told to stop.
+        """Find, pair and reconnect gamepads and mice until told to stop.
 
         Searching slows down gamepads already connected to this radio, so it
         pauses once there is one, unless search() asks for more.
@@ -439,8 +457,10 @@ class Receiver(Adapter):
                 self.searching = False
                 continue
             try:
-                devices = self._gamepads(ignore)
-                connected = [d for _, d in devices if d.get("Connected") and d.get("Bonded")]
+                devices = self._wanted(ignore)
+                # A mouse does not count: the gamepad may still be to come.
+                connected = [d for _, d in devices if d.get("Connected") and d.get("Bonded")
+                             and not is_mouse(d)]
                 for address in self.found.keys() - {str(d["Address"]) for _, d in devices}:
                     if self.found[address]["status"] != "failed":
                         del self.found[address]
@@ -461,7 +481,7 @@ class Receiver(Adapter):
             adapter.StartDiscovery() if on else adapter.StopDiscovery()
         self.searching = on
 
-    def _gamepads(self, ignore: set[str]) -> list[tuple[str, dict]]:
+    def _wanted(self, ignore: set[str]) -> list[tuple[str, dict]]:
         with self.bluetooth.lock:
             objects = self.bluetooth.objects()
         found = []
@@ -470,7 +490,7 @@ class Receiver(Adapter):
             if (not device or not path.startswith(self.path + "/")
                     or str(device["Address"]) in ignore):
                 continue
-            if is_gamepad(device):
+            if is_gamepad(device) or is_mouse(device):
                 found.append((str(path), device))
         return found
 
@@ -480,11 +500,13 @@ class Receiver(Adapter):
         connected, bonded = bool(device.get("Connected")), bool(device.get("Bonded"))
 
         def show(status: str) -> None:
-            self.found[address] = {"address": address, "name": name, "status": status}
+            self.found[address] = {"address": address, "name": name, "status": status,
+                                   "kind": "mouse" if is_mouse(device) else "pad"}
 
         if bonded and connected:
             self._last_connected[address] = time.monotonic()
             self._attempts.pop(address, None)
+            self._refused.pop(address, None)
             if not device.get("Trusted"):
                 self._props(path).Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
             return show("connected")
@@ -499,6 +521,13 @@ class Receiver(Adapter):
                     dbus.Interface(self.bus.get_object(BLUEZ, path),
                                    "org.bluez.Device1").Connect(timeout=15)
                 except dbus.DBusException:
+                    if is_mouse(device):
+                        # Many also announce themselves when merely waking up, and
+                        # connect by themselves. Do not forget one too soon.
+                        self._refused[address] = self._refused.get(address, 0) + 1
+                        if self._refused[address] < 3:
+                            return
+                        del self._refused[address]
                     if self._get("Powered"):
                         log(f"{name} no longer knows this computer; pairing it again")
                         self.forget(address)

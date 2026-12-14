@@ -259,6 +259,17 @@ def is_mouse(keys: set[int], axes: list[int]) -> bool:
     return e.BTN_LEFT in keys and {e.REL_X, e.REL_Y} <= set(axes)
 
 
+def desk_kind(name: str, bustype: int, keys: set[int], axes: list[int]) -> str | None:
+    """"keyboard", "mouse" or None. Some wireless mice also claim to have every key."""
+    types = {e.KEY_A, e.KEY_Z, e.KEY_SPACE} <= keys
+    if not is_mouse(keys, axes):
+        return "keyboard" if types else None
+    name = name.lower()
+    if types and ("keyboard" in name or not ("mouse" in name or bustype == e.BUS_BLUETOOTH)):
+        return "keyboard"
+    return "mouse"
+
+
 def key_profile(slot: int) -> str:
     """Where the key mapping of a controller is kept."""
     return KEYBOARD if slot == 0 else f"{KEYBOARD}:{slot + 1}"
@@ -553,8 +564,8 @@ class Inputs:
                               "name": " and ".join(k.capitalize() if i == 0 else k for i, k in
                                                    enumerate(sorted(set(kinds)))),
                               "slots": sorted(self.routes[KEYBOARD])})
-            # Only worth telling apart when there are several.
-            if len(kinds) > len(set(kinds)):
+            # So that one can play alone and leave the others to the desktop.
+            if len(kinds) > 1:
                 found += [{"id": desk.id, "kind": desk.kind, "name": desk.name,
                            "slots": sorted(self.routes.get(desk.id, ()))}
                           for desk in sorted(self.desks.values(), key=lambda d: (d.kind, d.name))]
@@ -577,10 +588,9 @@ class Inputs:
                     pad.mapping = self.mappings.get(pad.profile) or pad.default_mapping
                     self.pads[path] = pad
                     self.log(f"gamepad: {pad.name}")
-                elif {e.KEY_A, e.KEY_Z, e.KEY_SPACE} <= keys:
-                    self._add_desk(device, "keyboard")
-                elif is_mouse(keys, capabilities.get(e.EV_REL, [])):
-                    self._add_desk(device, "mouse")
+                elif kind := desk_kind(device.name, device.info.bustype, keys,
+                                       capabilities.get(e.EV_REL, [])):
+                    self._add_desk(device, kind)
                 else:
                     device.close()
                     self._ignored.add(path)
@@ -643,7 +653,10 @@ class Inputs:
             desk.moved(event)
         if event.type != e.EV_KEY or event.value == 2:
             return
-        if event.code == e.KEY_ESC and event.value and desk.grabbed and self._escaped():
+        # On any keyboard: the one at hand may not be taken, only a mouse.
+        if (event.code == e.KEY_ESC and event.value
+                and (self.captured or any(d.grabbed for d in self.desks.values()))
+                and self._escaped()):
             self.want_capture = False
             for each in self.desks.values():
                 each.release_by = 0.0   # at once, whatever else is held

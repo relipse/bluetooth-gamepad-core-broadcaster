@@ -176,6 +176,11 @@ class FinderCard(QFrame):
         "Switch": ("nintendo", (),
                    "Hold the small round <b>sync button</b> on the top edge (the side rail on a "
                    "Joy-Con) until the lights run back and forth."),
+        "Mouse": ("", (),
+                  "Turn it on and hold its <b>Bluetooth</b> or <b>Connect button</b>, usually "
+                  "underneath, until the light flashes quickly.<br><br>Once it is connected, "
+                  "open a controller's tab and choose it next to <b>Broadcast</b>. It then "
+                  "plays alone, and your other mouse and keyboard stay with this computer."),
     }
     STATUS = {"pairing": "Pairing…", "connected": "Connected", "asleep":
               "Paired. Press its PS / Xbox / Home button to wake it.",
@@ -204,7 +209,7 @@ class FinderCard(QFrame):
         top.addWidget(self.search)
         self.help = QWidget()
         pick = QHBoxLayout()
-        pick.addWidget(QLabel("My controller is"))
+        pick.addWidget(QLabel("I am connecting"))
         pick.addWidget(self.model)
         pick.addStretch()
         words = QVBoxLayout()
@@ -226,9 +231,16 @@ class FinderCard(QFrame):
     def show_model(self, model: str) -> None:
         kind, self.hold, how = self.MODELS[model]
         self.picture.set_kind(kind)
+        self.picture.setVisible(bool(kind))
         self.picture.show_input(())
-        self.how.setText(how + "<br><br>Paired it here before? Just press its PS, Xbox or Home "
-                         "button. A USB cable works too.")
+        self.how.setText(how + ("" if model == "Mouse" else
+                                "<br><br>Paired it here before? Just press its PS, Xbox or Home "
+                                "button. A USB cable works too."))
+
+    def status_of(self, nearby: dict) -> str:
+        if nearby["kind"] == "mouse" and nearby["status"] == "asleep":
+            return "Paired. Click or move it to wake it."
+        return self.STATUS.get(nearby["status"], nearby["status"])
 
     def blink(self) -> None:
         self.picture.show_input(() if self.picture.lit else self.hold)
@@ -240,7 +252,7 @@ class FinderCard(QFrame):
         if pairing:
             text = f"Found {pairing[0]}. Pairing it now; keep it close."
         elif state["searching"]:
-            text = "Looking for your controller…" if waiting else "Looking for another controller…"
+            text = "Looking for controllers and mice…" if waiting else "Looking for another…"
         elif not state["hub"]:
             text = "Starting Bluetooth…" if state["auto"] else "Not searching"
         else:
@@ -248,7 +260,7 @@ class FinderCard(QFrame):
         self.heading.setText(text)
         self.busy.setVisible(bool(pairing or state["searching"]))
         self.nearby.setText("<br>".join(
-            f"<b>{html.escape(self.hub.name_of(d))}</b> &nbsp; {self.STATUS.get(d['status'], d['status'])}"
+            f"<b>{html.escape(self.hub.name_of(d))}</b> &nbsp; {self.status_of(d)}"
             for d in state["nearby"]))
         self.nearby.setVisible(bool(state["nearby"]))
         self.search.setText("Find another" if pads else "Search again")
@@ -492,7 +504,9 @@ class RouteCard(QFrame):
         if output["state"] == "ready" and current is None:
             text += " Choose a controller to play with."
         elif self.on and self.keys and not state["captured"]:
-            text += " Press F12 to play with the keyboard and mouse, F12 or Esc Esc Esc to get them back."
+            what = {"mouse": "this mouse", "keyboard": "this keyboard"}.get(
+                chosen["kind"], "the keyboard and mouse")
+            text += f" Press F12 to play with {what}, and F12 or Esc Esc Esc to stop."
         self.status.setText(text)
         device = self.hub.device(current, self.slot)
         show_device(self.source_view, device)
@@ -504,6 +518,8 @@ class RouteCard(QFrame):
                              and any(d["kind"] == "keys" for d in state["devices"]))
         self.play.setEnabled(not state["busy"] and not playing_keys)
         self.play.setText("F12 or Esc Esc Esc gives them back" if playing_keys
+                          else "Play with this mouse" if chosen and chosen["kind"] == "mouse"
+                          else "Play with this keyboard" if pair
                           else "Play with keyboard and mouse")
         self.output_view.show_input(output["pressed"], output["left"], output["right"])
         self.output_view.setEnabled(device is not None)
