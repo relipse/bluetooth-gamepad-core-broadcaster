@@ -28,14 +28,19 @@ Afterwards it is in the menu, or run `kinsman-controller-hub`.
 1. Start it. It looks for controllers straight away.
 2. Put yours in pairing mode (PS4: hold Share and PS until the light flashes
    fast), or plug it in by USB. It is paired and broadcast by itself.
-3. On the Switch open **Controllers > Change Grip/Order** and wait.
+3. Connect from the other device. On a Switch open **Controllers > Change
+   Grip/Order** and wait; on a Mac or PC connect to *Pro Controller* in its
+   Bluetooth settings.
+
+Each controller has its own tab, whose light is green once something is connected.
+**Name** labels a controller, and it keeps the name whenever it reconnects.
 
 After the first time, press PS on the controller to reconnect it.
 
 **Remap** has ready-made layouts, **Guided setup** (press each button as it lights
 up), and **Save layout as** to keep one per game. Clicking any button in the
 pictures changes just that one. Layouts are kept per controller model in
-`~/.config/kinsman-controller-hub.json`; *Advanced > Save mappings* exports the
+`~/.config/kinsman-controller-hub.json`; *Settings > Save mappings* exports the
 mappings in use. The log is `~/.cache/kinsman-controller-hub.log`.
 
 ### Keyboard and mouse
@@ -58,7 +63,7 @@ laptop alone gives one, with one USB dongle two, with three dongles four. Every
 radio appears to the console as its own Pro Controller.
 
 Wireless gamepads connect to the built-in radio, which broadcasts a controller as
-well. If gamepads lag or drop out, turn that off under *Advanced*, or plug them in
+well. If gamepads lag or drop out, turn that off under *Settings*, or plug them in
 by USB. While the hub is on, Bluetooth audio on the laptop is paused.
 
 Each controller takes its own gamepad, keyboard or mouse. With several keyboards or

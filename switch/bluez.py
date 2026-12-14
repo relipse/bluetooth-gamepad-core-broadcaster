@@ -486,7 +486,7 @@ class Receiver(Adapter):
         connected, bonded = bool(device.get("Connected")), bool(device.get("Bonded"))
 
         def show(status: str) -> None:
-            self.found[address] = {"name": name, "status": status}
+            self.found[address] = {"address": address, "name": name, "status": status}
 
         if bonded and connected:
             self._last_connected[address] = time.monotonic()
