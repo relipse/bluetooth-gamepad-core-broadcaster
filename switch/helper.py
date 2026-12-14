@@ -266,6 +266,7 @@ class Helper:
                 "radio": radio["label"], "address": radio["address"], "on": bool(server and server.enabled),
                 "state": server.state if server else "off",
                 "host": server.host if server else "",
+                "stalls": server.stalls if server else 0,
                 "pressed": sorted(pressed), "keys": self.inputs.keys_on(slot),
                 "left": [round(v, 1) for v in left], "right": [round(v, 1) for v in right],
             })

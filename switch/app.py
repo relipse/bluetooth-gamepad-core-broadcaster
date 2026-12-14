@@ -23,7 +23,7 @@ from PyQt6.QtCore import QEvent, QProcess, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+    QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSlider, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -33,6 +33,7 @@ from about import GAMES, TESTIMONY
 from inputs import (KEYBOARD, KEYBOARD_LAYOUTS, KEYBOARD_MAPPING, STICK_TARGETS, TOUCH, clean_mapping,
                     mouse_stick, source_label, swap_letters)
 from padview import LIT, LIT_INK, PadView, family
+from playtest import PlayTest
 from procon import BUTTONS
 from version import VERSION
 
@@ -383,7 +384,7 @@ class Photo(QWidget):
         QPainter(self).drawPixmap(int((self.width() - width) / 2), 0, fitted)
 
 
-class SwitchHelp(QFrame):
+class SwitchHelp(QDialog):
     """How to connect to a Switch, each step with what the Switch shows then."""
 
     STEPS = (
@@ -394,8 +395,10 @@ class SwitchHelp(QFrame):
          "switch-grip.jpg"),
     )
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, hub: "Hub"):
+        super().__init__(hub)
+        self.setWindowTitle("Connect to Switch")
+        self.resize(760, 470)
         grid = QGridLayout(self)
         grid.setContentsMargins(14, 12, 14, 12)
         grid.setHorizontalSpacing(16)
@@ -411,6 +414,91 @@ class SwitchHelp(QFrame):
                       "Grip/Order.", wordWrap=True)
         grid.addWidget(last, 2, 0, 1, 2)
         grid.setRowStretch(1, 1)
+
+
+class TestWindow(QDialog):
+    """How many can play at once: what each player is doing, and what went wrong."""
+
+    HEADS = ("Player", "Controller", "Through", "Switch", "Button", "Dropped out", "Lagged")
+
+    def __init__(self, hub: "Hub"):
+        super().__init__(hub)
+        self.hub, self.test = hub, PlayTest()
+        self.setWindowTitle("Test players")
+        self.resize(760, 360)
+        self.limit = QLabel(objectName="title", wordWrap=True)
+        self.why = QLabel("One for each Bluetooth radio, built in or a dongle. A controller on a "
+                          "cable needs one too. A Switch takes 8 at most.", wordWrap=True)
+        self.verdict = QLabel(wordWrap=True, objectName="word")
+        self.verdict.setMinimumHeight(44)
+        self.grid = QGridLayout()
+        self.grid.setHorizontalSpacing(18)
+        self.grid.setColumnStretch(1, 1)
+        self.rows: list[list[QLabel]] = []
+        for column, text in enumerate(self.HEADS):
+            self.grid.addWidget(QLabel(f"<b>{text}</b>"), 0, column)
+        again, close = QPushButton("Start again"), QPushButton("Done")
+        again.clicked.connect(self.start)
+        close.clicked.connect(self.accept)
+        buttons = QHBoxLayout()
+        buttons.addWidget(again)
+        buttons.addStretch()
+        buttons.addWidget(close)
+        layout = QVBoxLayout(self)
+        for item in (self.limit, self.why, self.verdict):
+            layout.addWidget(item)
+        layout.addLayout(self.grid)
+        layout.addStretch()
+        layout.addLayout(buttons)
+        self.clock = QTimer(self, interval=1000)    # the time goes on when nothing else does
+        self.clock.timeout.connect(self.show_state)
+
+    def start(self) -> None:
+        self.test = PlayTest()
+        self.show_state()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.start()
+        self.clock.start()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.clock.stop()
+
+    def show_state(self) -> None:
+        state, now = self.hub.state, time.monotonic()
+        if state is None:
+            self.verdict.setText("The hub is not running.")
+            return
+        self.test.feed(state, now)
+        limit = self.test.limit
+        self.limit.setText(f"Up to {limit} player{'' if limit == 1 else 's'} right now")
+        self.verdict.setText(self.test.verdict(now))
+        players = sorted(self.test.players.values(),
+                         key=lambda p: (p["slot"] is None, p["slot"] or 0))
+        while len(self.rows) < len(players):
+            row = [QLabel() for _ in self.HEADS]
+            for column, label in enumerate(row):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                self.grid.addWidget(label, len(self.rows) + 1, column)
+            self.rows.append(row)
+        for i, row in enumerate(self.rows):
+            for label in row:
+                label.setVisible(i < len(players))
+            if i >= len(players):
+                continue
+            player = players[i]
+            texts = ("–" if player["slot"] is None else str(player["slot"] + 1), player["name"],
+                     "Bluetooth" if player["wireless"] else "Cable", self.test.status(player),
+                     "✓ works" if player["pressed"] else "press one",
+                     self.times(player["drops"]), self.times(player.get("stalls", 0)))
+            for label, text in zip(row, texts):
+                label.setText(text)
+
+    @staticmethod
+    def times(count: int) -> str:
+        return {0: "no", 1: "once"}.get(count, f"{count} times")
 
 
 class RouteCard(QFrame):
@@ -442,7 +530,7 @@ class RouteCard(QFrame):
         self.play = QPushButton("Play with keyboard and mouse")
         self.play.clicked.connect(self.play_clicked)
         self.status = QLabel(wordWrap=True)
-        self.status.linkActivated.connect(lambda _: hub.tabs.setCurrentWidget(hub.switch_help))
+        self.status.linkActivated.connect(lambda _: hub.show_window(hub.switch_help))
         self.source_view = PadView("", clickable=True)
         self.source_view.setToolTip("Click to remap")
         self.output_view = PadView("pro", clickable=True)
@@ -1211,8 +1299,7 @@ class Hub(QMainWindow):
         panel.addWidget(QLabel("What has happened so far:"))
         panel.addWidget(self.log, 1)
         self.tabs.addTab(self.finder, "Find controllers")
-        self.switch_help = SwitchHelp()
-        self.tabs.addTab(self.switch_help, "Connect to Switch")
+        self.switch_help, self.test_window = SwitchHelp(self), TestWindow(self)
         self.tabs.addTab(self.settings, "Settings")
         self.tabs.addTab(about_page(), "About")
 
@@ -1222,7 +1309,17 @@ class Hub(QMainWindow):
         layout.setSpacing(8)
         self.dongle = DongleBar()
         self.dongle.hide()              # until it is known
-        layout.addWidget(self.message)
+        menu = QMenu(self)
+        for text, window in (("Connect to Switch", self.switch_help),
+                             ("Test players", self.test_window)):
+            menu.addAction(text).triggered.connect(
+                lambda _=False, window=window: self.show_window(window))
+        self.help = QPushButton("Help")
+        self.help.setMenu(menu)
+        top = QHBoxLayout()
+        top.addWidget(self.message, 1)
+        top.addWidget(self.help, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
         layout.addWidget(self.dongle)
         layout.addWidget(self.tabs, 1)
         self.setCentralWidget(body)
@@ -1326,6 +1423,8 @@ class Hub(QMainWindow):
         for card, output in zip(self.cards, state["outputs"]):
             card.show_state(output, state)
         self.show_tabs(state)
+        if self.test_window.isVisible():
+            self.test_window.show_state()
         self.dongle.show_state(state)
         self.dongle.show()
 
@@ -1535,6 +1634,11 @@ class Hub(QMainWindow):
             return
         self.config["mappings"] = {k: v for k, v in mappings.items() if v}
         self.mappings_changed()
+
+    def show_window(self, window: QDialog) -> None:
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def restart(self) -> None:
         """Close as usual, then start the version now on disk; see main()."""

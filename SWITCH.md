@@ -141,6 +141,10 @@ restarts Bluetooth and drops everyone for about half a minute.
 
 **Settings > Check for updates** finds and installs a newer version.
 
+**Help > Test players** says how many can play now, and watches everyone at once: who is
+on the Switch, whose buttons work, and who drops out or lags. Delays between a wireless
+controller and the computer cannot be measured, so play a game as well.
+
 Wireless gamepads connect to the built-in radio, which broadcasts a controller as
 well. If gamepads lag or drop out, turn that off under *Settings*, or plug them in
 by USB. While the hub is on, Bluetooth audio on the laptop is paused.

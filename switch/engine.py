@@ -23,6 +23,7 @@ from procon import ProController
 
 TICK = 1 / 120
 IDLE = 1 / 15                           # drivers time out if a pad goes quiet
+STALL = 0.1                             # seconds of delay that a player notices
 QUIET_HOST = 3.0                        # seconds before assuming it is a computer
 # Body colours shown on the console, to tell our controllers apart.
 COLOURS = (b"\x82\x82\x82", b"\x1e\x6f\xd9", b"\xd9\x3a\x2b", b"\x2f\x9e\x44")
@@ -40,6 +41,7 @@ class Server:
         self.state = "off"              # off, waiting, setup, ready
         self.enabled = False
         self.host = ""
+        self.stalls = 0                 # times the console had to wait for our news
         self.adapter = adapter
         self.inputs = inputs
         self.detail = self.log if verbose else (lambda text: None)
@@ -207,6 +209,7 @@ class Server:
         connected = time.monotonic()
         last_state = None
         last_sent = 0.0
+        blocked = None                  # since when the radio takes no more
         try:
             interrupt.send(pad.input_report())
             while self.enabled and not self.stopping.is_set():
@@ -254,8 +257,11 @@ class Server:
                     try:
                         interrupt.send(pad.input_report())
                         last_sent, last_state = started, state
+                        if blocked and started - blocked > STALL:
+                            self.stalls += 1
+                        blocked = None
                     except BlockingIOError:
-                        pass            # radio is behind; send newer state next tick
+                        blocked = blocked or started    # send newer state next tick
                 time.sleep(max(0.0, TICK - (time.monotonic() - started)))
         except OSError as exc:
             self.detail(f"link closed: {exc}")

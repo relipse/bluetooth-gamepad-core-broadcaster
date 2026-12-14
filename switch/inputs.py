@@ -629,6 +629,7 @@ class Inputs:
                               "slots": sorted(self.routes.get(pad.id, ())), "mapping": pad.mapping,
                               "default": pad.default_mapping,
                               "sources": pad.available, "touch": pad.touch is not None,
+                              "wireless": pad.device.info.bustype == e.BUS_BLUETOOTH,
                               "held": sorted(pad.sources()),
                               "sticks": [[round(v, 1) for v in stick]
                                          for stick in pad.state()[1:]]})

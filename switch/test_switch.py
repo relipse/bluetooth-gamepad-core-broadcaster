@@ -123,6 +123,39 @@ class ComingBack(unittest.TestCase):
         self.assertEqual(share(False, True, True, True), 0)
 
 
+class Playing(unittest.TestCase):
+    def test_players(self):
+        from playtest import PlayTest
+
+        def state(*pads, ready=(True, True), stalls=(0, 0)):
+            return {"outputs": [{"state": "ready" if r else "waiting", "stalls": s}
+                                for r, s in zip(ready, stalls)],
+                    "devices": [{"id": i, "kind": "pad", "name": i, "wireless": i == "b",
+                                 "slots": [] if slot is None else [slot], "held": held}
+                                for i, slot, held in pads]}
+        a, b, c = ("a", 0, ["key:1"]), ("b", 1, []), ("c", None, [])
+        test = PlayTest()
+        test.feed(state(a, b, c), 0)
+        self.assertEqual(test.limit, 2)
+        self.assertIn("radios for only 2", test.verdict(0))
+        test = PlayTest()
+        test.feed(state(a, b, ready=(True, False), stalls=(5, 0)), 0)
+        self.assertIn("1 of 2", test.verdict(0))
+        test.feed(state(a, b, stalls=(5, 0)), 10)
+        self.assertIn("press a button", test.verdict(10))
+        test.feed(state(a, ("b", 1, ["key:1"]), stalls=(5, 0)), 20)
+        self.assertIn("together so far (1:05)", test.verdict(75))
+        self.assertIn("without a problem", test.verdict(10 + 600))
+        self.assertEqual(test.players["a"]["stalls"], 0, "only since the test began")
+        test.feed(state(a, ready=(True, False)), 80)
+        self.assertIn("b disconnected", test.verdict(80))
+        test.feed(state(a, b), 90)
+        self.assertEqual((test.players["a"]["drops"], test.players["b"]["drops"]), (0, 1))
+        self.assertIn("by cable", test.verdict(90))
+        test.feed(state(a, b, ready=(False, True)), 100)
+        self.assertEqual(test.players["a"]["drops"], 1, "the Switch let go of it")
+
+
 class Update(unittest.TestCase):
     def test_versions_agree(self):
         from pathlib import Path
