@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+import socket
 import subprocess
 import threading
 import time
 from pathlib import Path
 
 import dbus
+import dbus.bus
+import dbus.mainloop
 import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
@@ -17,6 +20,7 @@ BLUEZ = "org.bluez"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 AGENT_PATH = "/btgc/agent"
 GAMEPAD_CLASS = "0x002508"
+CONTROL, INTERRUPT = 17, 19             # L2CAP channels fixed by the HID spec
 DONGLES = {("0a5c", "21e8")}            # Kinivo BTD-400
 # In /run, so that even a crash cannot outlive a reboot.
 # Computers choose their driver by this id: Nintendo, Pro Controller.
@@ -32,25 +36,67 @@ def run(*args: str) -> str:
     return result.stdout
 
 
-def find_adapters() -> list[str]:
-    """Every radio, known dongles first, whatever numbers they got this boot."""
-    def is_dongle(path: Path) -> bool:
-        usb = (path / "device").resolve().parent
+def radios() -> list[dict]:
+    """Every Bluetooth radio, removable ones first, whatever their number today."""
+    found = []
+    for path in Path("/sys/class/bluetooth").glob("hci*"):
+        if ":" in path.name:            # a connection, not a radio
+            continue
         try:
-            return tuple((usb / f).read_text().strip()
-                         for f in ("idVendor", "idProduct")) in DONGLES
-        except OSError:
-            return False
+            address = re.search(r"BD Address: (\S+)", run("hciconfig", path.name)).group(1)
+        except (RuntimeError, AttributeError):
+            continue
+        usb = (path / "device").resolve().parent
 
-    found = sorted(p for p in Path("/sys/class/bluetooth").glob("hci*") if ":" not in p.name)
-    return [p.name for p in sorted(found, key=lambda p: not is_dongle(p))]
+        def read(name: str) -> str:
+            try:
+                return (usb / name).read_text().strip()
+            except OSError:
+                return ""
+
+        dongle = (read("removable") == "removable"
+                  or (read("idVendor"), read("idProduct")) in DONGLES)
+        label = "USB dongle" if dongle else "Built-in Bluetooth"
+        found.append({"name": path.name, "address": address, "dongle": dongle,
+                      "label": f"{label} {read('product')}".strip()})
+    return sorted(found, key=lambda radio: (not radio["dongle"], radio["name"]))
 
 
-def _restart_bluetooth() -> None:
+def _restart_bluetooth(while_stopped=lambda: None) -> None:
     run("systemctl", "daemon-reload")
+    run("systemctl", "stop", "bluetooth")
+    while_stopped()
     # Repeated runs would otherwise trip systemd's restart limit.
     subprocess.run(["systemctl", "reset-failed", "bluetooth"], capture_output=True)
     run("systemctl", "restart", "bluetooth")
+
+
+def connect(mainloop=dbus.mainloop.NULL_MAIN_LOOP):
+    return dbus.bus.BusConnection(dbus.bus.BusConnection.TYPE_SYSTEM, mainloop=mainloop)
+
+
+def listen(address: str) -> list[socket.socket]:
+    """Claim the two HID channels (control, interrupt) on one radio."""
+    listeners = []
+    for psm in (CONTROL, INTERRUPT):
+        sock = l2cap()
+        listeners.append(sock)
+        for attempt in range(10):
+            try:
+                sock.bind((address, psm))
+                break
+            except OSError:
+                # Any program asking for Bluetooth starts the service again, and
+                # it may have got here first.
+                if attempt == 9:
+                    raise RuntimeError("another program is using the Bluetooth radio")
+                run("systemctl", "stop", "bluetooth")
+        sock.listen(1)
+    return listeners
+
+
+def l2cap() -> socket.socket:
+    return socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
 
 
 class _Agent(dbus.service.Object):
@@ -78,24 +124,36 @@ class Bluetooth:
     def __init__(self):
         self.lock = threading.RLock()   # controllers run in separate threads
 
-    def open(self) -> None:
-        # BlueZ's own plugins hold the two HID channels and advertise the
-        # laptop's audio services, neither of which a controller has.
+    def open(self, addresses: list[str], receiving: bool = False) -> dict[str, list]:
+        """Restart the service and return listening sockets for each address.
+
+        With `receiving`, BlueZ keeps the plugins that accept wireless gamepads.
+        They take the HID channels of every radio they can get, so ours are
+        claimed first, while the service is stopped.
+        """
+        # All other plugins go: they advertise the laptop's audio services,
+        # which a controller does not have.
+        plugins = "--plugin=input,hog" if receiving else "--noplugin=*"
         command = re.search(r"^ExecStart=(.+)$", run("systemctl", "cat", "bluetooth"), re.M)
         daemon = command.group(1).split()[0] if command else "/usr/libexec/bluetooth/bluetoothd"
         OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
         CONFIG.write_text(CONFIG_TEXT)
         OVERRIDE.write_text(
-            f"[Service]\nExecStart=\nExecStart={daemon} --noplugin=* -f {CONFIG}\n")
-        _restart_bluetooth()
+            f"[Service]\nExecStart=\nExecStart={daemon} {plugins} -f {CONFIG}\n")
+        sockets: dict[str, list] = {}
+        _restart_bluetooth(lambda: sockets.update((a, listen(a)) for a in addresses))
 
-        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+        # Pairing blocks until our own agent has approved it, so the agent needs
+        # a connection nobody waits on.
         dbus.mainloop.glib.threads_init()
-        self.bus = dbus.SystemBus()
-        self._agent = _Agent(self.bus, AGENT_PATH)
-        threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+        self.bus = connect()
+        agent_bus = connect(dbus.mainloop.glib.DBusGMainLoop())
+        self._agent = _Agent(agent_bus, AGENT_PATH)
+        self._loop = GLib.MainLoop()
+        threading.Thread(target=self._loop.run, daemon=True).start()
         root = self.bus.get_object(BLUEZ, "/org/bluez")
-        self._agents = dbus.Interface(root, "org.bluez.AgentManager1")
+        self._agents = dbus.Interface(agent_bus.get_object(BLUEZ, "/org/bluez"),
+                                      "org.bluez.AgentManager1")
         self._agents.RegisterAgent(AGENT_PATH, "NoInputNoOutput")
         # One service record covers every radio.
         dbus.Interface(root, "org.bluez.ProfileManager1").RegisterProfile(
@@ -105,6 +163,7 @@ class Bluetooth:
                 "RequireAuthentication": False,
                 "RequireAuthorization": False,
             })
+        return sockets
 
     def claim_agent(self) -> None:
         self._agents.RequestDefaultAgent(AGENT_PATH)
@@ -114,6 +173,12 @@ class Bluetooth:
                               "org.freedesktop.DBus.ObjectManager").GetManagedObjects()
 
     def close(self) -> None:
+        if hasattr(self, "_agent"):
+            self._agent.remove_from_connection()
+        if hasattr(self, "_loop"):
+            self._loop.quit()
+        if hasattr(self, "bus"):
+            self.bus.close()
         OVERRIDE.unlink(missing_ok=True)
         CONFIG.unlink(missing_ok=True)
         _restart_bluetooth()
@@ -160,6 +225,14 @@ class Adapter:
     def advertise(self) -> None:
         self._advertising = True
         self.keep_visible()
+
+    def host_name(self, address: str) -> str:
+        path = f"{self.path}/dev_{address.replace(':', '_')}"
+        with self.bluetooth.lock:
+            try:
+                return str(self._props(path).Get("org.bluez.Device1", "Alias"))
+            except dbus.DBusException:
+                return address
 
     def hide(self) -> None:
         self._advertising = False
@@ -230,3 +303,77 @@ class Adapter:
             self._set("Alias", "")      # back to the computer's own name
         except dbus.DBusException:
             pass
+
+
+class Receiver(Adapter):
+    """A radio that wireless gamepads connect to, as on any computer."""
+
+    def open(self) -> None:
+        super().open()
+        self._set("Alias", "")
+
+    def _keep_visible(self) -> bool:
+        try:
+            self._relocate()
+            if not self._get("Powered"):
+                subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
+                self._set("Powered", True)
+            self._set("Pairable", True)
+            return True
+        except dbus.DBusException:
+            subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
+            return False
+
+    def _gamepads(self, ignore: set[str]):
+        with self.bluetooth.lock:
+            objects = self.bluetooth.objects()
+        for path, interfaces in objects.items():
+            device = interfaces.get("org.bluez.Device1")
+            if not device or not path.startswith(self.path + "/"):
+                continue
+            if str(device["Address"]) in ignore or "RSSI" not in device:
+                continue                # ours, or remembered but not here now
+            device_class = int(device.get("Class", 0))
+            is_pad = ((device_class >> 8) & 0x1F == 5 and (device_class >> 2) & 0xF in (1, 2))
+            if is_pad or device.get("Icon") == "input-gaming" or device.get("Appearance") == 0x03C4:
+                yield str(path), device
+
+    def pair(self, ignore: set[str], log, stopping, seconds: float = 45) -> int:
+        """Pair every gamepad in pairing mode nearby. Returns how many."""
+        bus = connect()                 # pairing blocks for up to 30 seconds
+        adapter = dbus.Interface(bus.get_object(BLUEZ, self.path), "org.bluez.Adapter1")
+        paired, failed = set(), set()
+        deadline = time.monotonic() + seconds
+        adapter.StartDiscovery()
+        try:
+            while time.monotonic() < deadline and not stopping.is_set():
+                for path, device in self._gamepads(ignore):
+                    name = str(device.get("Alias", device["Address"]))
+                    if device.get("Connected") or path in paired or path in failed:
+                        continue
+                    try:
+                        if device.get("Paired"):
+                            # In pairing mode, so it has forgotten us.
+                            adapter.RemoveDevice(dbus.ObjectPath(path))
+                            continue
+                        log(f"pairing {name}")
+                        remote = dbus.Interface(bus.get_object(BLUEZ, path),
+                                                "org.bluez.Device1")
+                        remote.Pair(timeout=30)
+                        self._props(path).Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+                        remote.Connect(timeout=30)
+                        paired.add(path)
+                        # Long enough for a second one held at the same time.
+                        deadline = min(deadline, time.monotonic() + 8)
+                        log(f"paired {name}")
+                    except dbus.DBusException as exc:
+                        log(f"could not pair {name}: {exc.get_dbus_message()}")
+                        failed.add(path)
+                stopping.wait(1)
+        finally:
+            try:
+                adapter.StopDiscovery()
+            except dbus.DBusException:
+                pass
+            bus.close()
+        return len(paired)

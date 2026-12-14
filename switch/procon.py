@@ -84,6 +84,7 @@ _SIMPLE_REPLIES = {
     0x21: (0xA0, bytes.fromhex("0100ff0008001b01") + bytes(25) + b"\xc8"),
     0x22: (0x80, b""),                  # NFC/IR state
     0x30: (0x80, b""),                  # player lights
+    0x38: (0x80, b""),                  # home button light
     0x40: (0x80, b""),                  # motion sensor on/off
     0x41: (0x80, b""),                  # motion sensitivity; macOS repeats it until answered
     0x48: (0x82, b""),                  # vibration on/off

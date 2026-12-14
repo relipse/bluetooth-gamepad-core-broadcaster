@@ -66,9 +66,10 @@ class Protocol(unittest.TestCase):
 class Inputs(unittest.TestCase):
     def test_keyboard(self):
         from evdev import ecodes as e
-        from inputs import KEYS, LEFT_STICK, RIGHT_STICK, keyboard_state
-        self.assertEqual(set(KEYS.values()), set(BUTTONS), "every button reachable")
-        self.assertFalse(KEYS.keys() & (LEFT_STICK.keys() | RIGHT_STICK.keys()))
+        from inputs import KEYBOARD_MAPPING, STICK_TARGETS, keyboard_state
+        self.assertEqual(set(KEYBOARD_MAPPING), {*BUTTONS, *STICK_TARGETS}, "all reachable")
+        used = [key for keys in KEYBOARD_MAPPING.values() for key in keys]
+        self.assertEqual(len(used), len(set(used)), "no key does two things")
         pressed, left, right = keyboard_state({e.KEY_L, e.KEY_W, e.KEY_LEFT})
         self.assertEqual((pressed, left, right), ({"A"}, (0, 1), (-1, 0)))
 
@@ -77,7 +78,7 @@ class Inputs(unittest.TestCase):
         from types import SimpleNamespace as NS
         from inputs import Inputs as Shared
         shared = Shared(log=lambda text: None, slots=2)
-        shared.captured = shared.want_capture = True
+        shared.captured = shared.grabbed = shared.want_capture = True
 
         def key(code, value):
             shared._key(NS(type=e.EV_KEY, code=code, value=value))
@@ -87,10 +88,38 @@ class Inputs(unittest.TestCase):
         key(e.KEY_L, 0)
         for code, value in ((e.KEY_LEFTCTRL, 1), (e.KEY_4, 1), (e.KEY_4, 0)):
             key(code, value)
-        self.assertEqual(shared.keyboard_slot, 0, "there is no controller 4")
+        self.assertEqual(shared.routes["keyboard"], {0}, "there is no controller 4")
         for code, value in ((e.KEY_2, 1), (e.KEY_2, 0), (e.KEY_LEFTCTRL, 0), (e.KEY_L, 1)):
             key(code, value)
         self.assertEqual([shared.state(i)[0] for i in (0, 1)], [set(), {"A"}])
+
+    def test_routes(self):
+        from inputs import KEYBOARD, Inputs as Shared
+        shared = Shared(log=lambda text: None, slots=2)
+
+        class Pad:
+            def __init__(self, name):
+                self.id = self.name = name
+
+            def state(self):
+                return {"A"}, (0.0, 0.0), (0.0, 0.0)
+
+        def playing():
+            return [shared.state(i)[0] for i in (0, 1)]
+
+        for i, name in enumerate(("first", "second", "third")):
+            shared.pads[f"/{i}"] = Pad(name)
+            shared._place_new_pads()
+        self.assertEqual(shared.routes,
+                         {KEYBOARD: {0}, "first": {0}, "second": {1}}, "third has no radio")
+        shared.route(1, "first")                        # one pad to both
+        self.assertEqual((shared.routes["first"], shared.routes["second"]), ({0, 1}, set()))
+        shared.route(0, None)
+        self.assertEqual(playing(), [set(), {"A"}])
+        first = shared.pads.pop("/0")                   # sleeps, returns elsewhere
+        self.assertEqual(playing(), [set(), set()])
+        shared.pads["/9"] = first
+        self.assertEqual(playing(), [set(), {"A"}])
 
     def test_gamepad(self):
         from evdev import AbsInfo, ecodes as e
@@ -101,7 +130,7 @@ class Inputs(unittest.TestCase):
             stick, trig = AbsInfo(0, -32768, 32767, 0, 0, 0), AbsInfo(0, 0, 255, 0, 0, 0)
             axes = [(a, stick) for a in (e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY)]
             axes += [(e.ABS_Z, trig), (e.ABS_RZ, trig), (e.ABS_HAT0X, AbsInfo(0, -1, 1, 0, 0, 0))]
-            return Gamepad(NS(name=name, info=NS(vendor=vendor), active_keys=lambda: [],
+            return Gamepad(NS(name=name, uniq=name, phys="", path="", info=NS(vendor=vendor, product=1), active_keys=lambda: [],
                               capabilities=lambda: {e.EV_ABS: axes}))
 
         def event(p, kind, code, value):
@@ -117,6 +146,40 @@ class Inputs(unittest.TestCase):
         event(ps, e.EV_ABS, e.ABS_Y, -32768)
         pressed, left, _ = ps.state()
         self.assertEqual((pressed, left), ({"Y", "ZR", "LEFT"}, (0, 1)))
+
+        # Remap R2 from ZR to A. The pad also sends R2 as a button, which must
+        # not keep the old meaning alive.
+        event(ps, e.EV_KEY, e.BTN_TR2, 1)
+        ps.mapping = {"A": ["abs:5+"], "ZR": ["key:313"]}
+        self.assertEqual(ps.state()[0], {"A"})
+
+    def test_generic_pad(self):
+        from evdev import AbsInfo, ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import Gamepad, is_gamepad
+        keys = list(range(e.BTN_TRIGGER, e.BTN_TRIGGER + 12))
+        axes = [(a, AbsInfo(128, 0, 255, 0, 0, 0))
+                for a in (e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RZ)]
+        self.assertTrue(is_gamepad(set(keys), axes))
+        self.assertFalse(is_gamepad({e.BTN_LEFT, e.KEY_A}, axes))
+        pad = Gamepad(NS(name="USB Gamepad", uniq="", phys="usb-1", path="", info=NS(vendor=0x79, product=6),
+                         active_keys=lambda: [e.BTN_TRIGGER + 1],
+                         capabilities=lambda: {e.EV_ABS: axes, e.EV_KEY: keys}))
+        self.assertEqual(pad.state(), ({"B"}, (0, 0), (0, 0)))
+        pad.feed(NS(type=e.EV_ABS, code=e.ABS_RZ, value=0))
+        self.assertEqual(pad.state()[2], (0, 1))            # second stick, not a trigger
+
+    def test_mapping_files(self):
+        from inputs import Inputs as Shared, clean_mapping, source_label
+        self.assertEqual(clean_mapping({"A": ["key:30", 5], "NOPE": ["key:1"], "B": "x"}),
+                         {"A": ["key:30"]})
+        shared = Shared(log=lambda text: None)
+        shared.set_mappings({"keyboard": {"A": ["key:30"]}})
+        shared.captured = True
+        shared.held = {30}
+        self.assertEqual(shared.state()[0], {"A"})
+        self.assertEqual(source_label("key:304", "054c:09cc"), "Cross")
+        self.assertEqual(source_label("key:30", "keyboard"), "A")
 
 
 if __name__ == "__main__":

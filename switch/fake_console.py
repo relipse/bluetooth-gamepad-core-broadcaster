@@ -14,7 +14,7 @@ import sys
 import time
 
 from procon import BUTTONS
-from switch_controller import CONTROL, INTERRUPT, l2cap
+from bluez import CONTROL, INTERRUPT, l2cap
 
 SETUP = [
     ("device info", 0x02, b""),
