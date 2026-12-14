@@ -39,6 +39,14 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(self.pad.handle(command(0x99)))
         self.assertIsNone(self.pad.handle(b"\xa2\x10\0"))
 
+    def test_simple_mode(self):
+        self.pad.simple = True
+        self.assertEqual(self.pad.input_report(), b"\xa1\x3f\0\0\x08" + b"\0\x80" * 4)
+        self.pad.set_input({"A", "HOME", "UP", "LEFT"}, (1, 1), (0, 0))
+        self.assertEqual(self.pad.input_report()[2:9], b"\x02\x10\x07\xff\xff\0\0")
+        self.pad.handle(command(3, b"\x30"))            # it speaks the protocol after all
+        self.assertEqual(self.pad.input_report()[1], 0x30)
+
     def test_input(self):
         self.pad.handle(command(2))
         for name, (index, bit) in BUTTONS.items():
@@ -62,6 +70,26 @@ class Inputs(unittest.TestCase):
         self.assertFalse(KEYS.keys() & (LEFT_STICK.keys() | RIGHT_STICK.keys()))
         pressed, left, right = keyboard_state({e.KEY_L, e.KEY_W, e.KEY_LEFT})
         self.assertEqual((pressed, left, right), ({"A"}, (0, 1), (-1, 0)))
+
+    def test_slots(self):
+        from evdev import ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import Inputs as Shared
+        shared = Shared(log=lambda text: None, slots=2)
+        shared.captured = shared.want_capture = True
+
+        def key(code, value):
+            shared._key(NS(type=e.EV_KEY, code=code, value=value))
+
+        key(e.KEY_L, 1)
+        self.assertEqual([shared.state(i)[0] for i in (0, 1)], [{"A"}, set()])
+        key(e.KEY_L, 0)
+        for code, value in ((e.KEY_LEFTCTRL, 1), (e.KEY_4, 1), (e.KEY_4, 0)):
+            key(code, value)
+        self.assertEqual(shared.keyboard_slot, 0, "there is no controller 4")
+        for code, value in ((e.KEY_2, 1), (e.KEY_2, 0), (e.KEY_LEFTCTRL, 0), (e.KEY_L, 1)):
+            key(code, value)
+        self.assertEqual([shared.state(i)[0] for i in (0, 1)], [set(), {"A"}])
 
     def test_gamepad(self):
         from evdev import AbsInfo, ecodes as e

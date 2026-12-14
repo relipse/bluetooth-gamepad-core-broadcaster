@@ -24,6 +24,15 @@ BUTTONS = {
 }
 
 
+# Simple report (0x3F): name -> bit in its 16-bit button field.
+SIMPLE_BUTTONS = {name: 1 << i for i, name in enumerate((
+    "B", "A", "Y", "X", "L", "R", "ZL", "ZR",
+    "MINUS", "PLUS", "LS", "RS", "HOME", "CAPTURE"))}
+# (right - left, down - up) -> hat direction, clockwise from up. 8 is centred.
+HAT = {(0, -1): 0, (1, -1): 1, (1, 0): 2, (1, 1): 3,
+       (0, 1): 4, (-1, 1): 5, (-1, 0): 6, (-1, -1): 7}
+
+
 def pack12(x: int, y: int) -> bytes:
     """Two 12-bit values in three bytes, the format of every stick field."""
     return bytes([x & 0xFF, (x >> 8) | ((y & 0x0F) << 4), y >> 4])
@@ -90,6 +99,8 @@ class ProController:
         self.left = (0.0, 0.0)
         self.right = (0.0, 0.0)
         self.identified = False         # console has asked what we are
+        self.asked = False              # host has sent any subcommand at all
+        self.simple = False             # host is a computer, see simple_report
         self.imu = False
         self.vibration = False
         self.player: int | None = None
@@ -121,7 +132,24 @@ class ProController:
             r[13] = 0xB0
         return r
 
+    def simple_report(self) -> bytes:
+        """Plain gamepad report, as described by the SDP record's descriptor.
+
+        Consoles ask for the full report. Computers with no Pro Controller
+        driver never ask for anything, and this is the only one they can read.
+        """
+        held = self.pressed
+        buttons = sum(SIMPLE_BUTTONS.get(name, 0) for name in held)
+        hat = HAT.get((("RIGHT" in held) - ("LEFT" in held),
+                       ("DOWN" in held) - ("UP" in held)), 8)
+        axes = (self.left[0], -self.left[1], self.right[0], -self.right[1])
+        raw = b"".join(round((max(-1.0, min(1.0, a)) + 1) * 32767.5).to_bytes(2, "little")
+                       for a in axes)
+        return b"\xa1\x3f" + buttons.to_bytes(2, "little") + bytes([hat]) + raw
+
     def input_report(self) -> bytes:
+        if self.simple and not self.asked:
+            return self.simple_report()
         r = self._base(0x30)
         if self.imu:
             r[14:50] = _IMU_REST
@@ -141,6 +169,7 @@ class ProController:
         if len(data) < 12 or data[0] != 0xA2 or data[1] != 0x01:
             return None
         command, args = data[11], data[12:]
+        self.asked = True
 
         if command == 0x02:
             self.identified = True

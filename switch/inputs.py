@@ -8,6 +8,7 @@ does not also type into whatever window is focused.
 from __future__ import annotations
 
 import select
+import threading
 import time
 
 import evdev
@@ -15,6 +16,8 @@ from evdev import ecodes as e
 
 TOGGLE_KEY = e.KEY_F12
 CTRL = {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL}
+
+SLOT_KEYS = {e.KEY_1: 0, e.KEY_2: 1, e.KEY_3: 2, e.KEY_4: 3}
 
 KEYS = {
     e.KEY_L: "A", e.KEY_K: "B", e.KEY_SPACE: "B", e.KEY_I: "X", e.KEY_J: "Y",
@@ -30,6 +33,7 @@ RIGHT_STICK = {e.KEY_UP: (0, 1), e.KEY_DOWN: (0, -1),
 
 KEY_HELP = """\
   F12 or Ctrl+\\  start / stop sending the keyboard (Ctrl+C quits either way)
+  Ctrl+1 ... 4   choose which controller the keyboard plays
   W A S D        left stick          arrow keys   right stick
   L  K  I  J     A  B  X  Y          Space        B
   Q  E           L  R                1  3         ZL  ZR
@@ -64,6 +68,7 @@ def keyboard_state(held: set[int]):
 class Gamepad:
     def __init__(self, device: evdev.InputDevice):
         self.device = device
+        self.slot = 0
         caps = device.capabilities()
         self.info = dict(caps.get(e.EV_ABS, []))
         self.keys = set(device.active_keys())
@@ -110,9 +115,15 @@ class Gamepad:
 
 
 class Inputs:
-    """Merges every keyboard and gamepad into one controller state."""
+    """Shares keyboards and gamepads out between `slots` controllers.
 
-    def __init__(self, capture: bool = False, log=print):
+    One thread calls poll(); each controller's thread calls state(slot).
+    """
+
+    def __init__(self, capture: bool = False, log=print, slots: int = 1):
+        self.slots = slots
+        self.keyboard_slot = 0
+        self.lock = threading.Lock()
         self.log = log
         self.keyboards: dict[str, evdev.InputDevice] = {}
         self.pads: dict[str, Gamepad] = {}
@@ -132,8 +143,11 @@ class Inputs:
                 device = evdev.InputDevice(path)
                 keys = set(device.capabilities().get(e.EV_KEY, []))
                 if e.BTN_SOUTH in keys:
-                    self.pads[path] = Gamepad(device)
-                    self.log(f"gamepad: {device.name}")
+                    pad = Gamepad(device)
+                    used = [p.slot for p in self.pads.values()]
+                    pad.slot = min(range(self.slots), key=used.count)
+                    self.pads[path] = pad
+                    self.log(f"gamepad: {device.name} -> controller {pad.slot + 1}")
                 elif {e.KEY_A, e.KEY_Z, e.KEY_SPACE} <= keys:
                     if self.captured:
                         device.grab()
@@ -159,7 +173,8 @@ class Inputs:
             pass                        # unplugged; poll() drops it
         self.captured = self.want_capture
         self.held.clear()
-        self.log("keyboard -> CONSOLE (F12 to release)" if self.captured
+        self.log(f"keyboard -> CONTROLLER {self.keyboard_slot + 1} (F12 to release)"
+                 if self.captured
                  else "keyboard -> desktop (F12 to send it to the console)")
 
     def _key(self, event) -> None:
@@ -170,16 +185,29 @@ class Inputs:
         if event.value and (event.code == TOGGLE_KEY or
                             event.code == e.KEY_BACKSLASH and self.held & CTRL):
             self.want_capture = not self.captured
+        slot = SLOT_KEYS.get(event.code, self.slots)
+        if self.captured and event.value and self.held & CTRL and slot < self.slots:
+            self.keyboard_slot = slot
+            self.held.clear()           # these keys also have controller meanings
+            self.held.add(e.KEY_LEFTCTRL)
+            self.log(f"keyboard -> CONTROLLER {slot + 1}")
         if (self.captured and event.code == e.KEY_C and event.value
                 and self.held & CTRL):
             self.quit = True
 
-    def poll(self) -> None:
+    def poll(self, timeout: float = 0.0) -> None:
         if time.monotonic() >= self._next_scan:
-            self._scan()
+            with self.lock:
+                self._scan()
         devices = {d.fd: (path, d) for path, d in self.keyboards.items()}
         devices |= {p.device.fd: (path, p) for path, p in self.pads.items()}
-        ready = select.select(list(devices), [], [], 0)[0] if devices else []
+        if not devices:
+            time.sleep(timeout)
+        ready = select.select(list(devices), [], [], timeout)[0] if devices else []
+        with self.lock:
+            self._read(devices, ready)
+
+    def _read(self, devices: dict, ready: list[int]) -> None:
         for fd in ready:
             path, source = devices[fd]
             try:
@@ -196,9 +224,16 @@ class Inputs:
                     self.held.clear()   # its key releases will never arrive
         self._apply_capture()
 
-    def state(self):
-        pressed, left, right = keyboard_state(self.held if self.captured else set())
+    def state(self, slot: int = 0):
+        with self.lock:
+            return self._state(slot)
+
+    def _state(self, slot: int):
+        playing = self.captured and self.keyboard_slot == slot
+        pressed, left, right = keyboard_state(self.held if playing else set())
         for pad in self.pads.values():
+            if pad.slot != slot:
+                continue
             buttons, pad_left, pad_right = pad.state()
             pressed = pressed | buttons
             left = pad_left if pad_left != (0.0, 0.0) else left

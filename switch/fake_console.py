@@ -38,6 +38,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("address")
     ap.add_argument("--adapter-address", required=True, help="address of the second adapter")
+    ap.add_argument("--computer", action="store_true",
+                    help="ask for nothing, as a computer does, and print what arrives")
     ap.add_argument("--seconds", type=float, default=3)
     args = ap.parse_args()
 
@@ -50,6 +52,15 @@ def main() -> int:
         socks.append(sock)
     link = socks[1]
     print("connected")
+
+    if args.computer:
+        seen, end = set(), time.monotonic() + args.seconds
+        while time.monotonic() < end:
+            report = link.recv(512)
+            if report not in seen and report[1] == 0x3F:
+                seen.add(report)
+                print("simple report:", report.hex())
+        return 0 if seen else 1
 
     for number, (name, command, data) in enumerate(SETUP):
         packet = (bytes([0xA2, 0x01, number & 0xF]) + bytes.fromhex("0001404000014040")
