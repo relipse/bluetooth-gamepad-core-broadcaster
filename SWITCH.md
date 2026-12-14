@@ -8,6 +8,13 @@ PS4 / PS5 / Xbox / Nintendo / generic USB pad, or the keyboard
     -> laptop -> Bluetooth radio -> Switch, Switch 2, Mac or PC
 ```
 
+You need a **USB Bluetooth dongle**, such as the Kinivo BTD-400:
+
+![Kinivo USB Bluetooth dongle](switch/dongle.png)
+
+The line at the top of the window says whether it is plugged in, working, and
+sending its signal. Without one, the built-in Bluetooth is used if it can be.
+
 ## Install
 
 Works on a live USB of Ubuntu or Lubuntu. While this repository is private, log
@@ -36,6 +43,11 @@ Each controller has its own tab, whose light is green once something is connecte
 **Name** labels a controller, and it keeps the name whenever it reconnects.
 
 After the first time, press PS on the controller to reconnect it.
+
+Controllers start in **Nintendo Switch Mode**: each acts as a Pro Controller, with the
+letters matched. Xbox A, B, X and Y are A, B, X and Y on the Switch; on PlayStation,
+Cross is A, Circle B, Square X and Triangle Y. Nintendo controllers already match.
+*Match positions* under **Layout** goes by place instead, so the bottom button is B.
 
 **Remap** has ready-made layouts, **Guided setup** (press each button as it lights
 up), and **Save layout as** to keep one per game. Clicking any button in the
@@ -82,6 +94,7 @@ players* layouts.
 | `switch/engine.py` | the hub: one `Server` thread per broadcasting radio |
 | `switch/procon.py` | Pro Controller protocol. Another kind of device needs another of these |
 | `switch/bluez.py` | taking over Bluetooth, and giving it back |
+| `switch/dongle.py` | finds USB dongles and says how they are doing |
 | `switch/inputs.py` | reading, routing and remapping gamepads and keyboard |
 | `switch/hidp.py` | hands a gamepad that reconnects to a shared radio to the kernel |
 | `switch/switch_controller.py` | command line version |

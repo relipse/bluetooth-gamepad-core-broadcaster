@@ -26,6 +26,7 @@ import time
 import traceback
 
 import bluez
+import dongle
 from engine import Engine
 from inputs import Inputs
 
@@ -60,6 +61,7 @@ class Helper:
             on_next_layout=lambda slot: emit("next_layout", slot=slot))
         self.engine = Engine(self.inputs, log, verbose=False)
         self.radios = bluez.all_radios()
+        self.dongles = dongle.find()
         self.share = True               # the receiving radio broadcasts as well
         self.receive: str | None = None
         self.receive_chosen = False     # by the user, so leave it alone
@@ -146,22 +148,25 @@ class Helper:
                 server.enabled = True
 
     def check_radios(self) -> None:
-        """Take in a dongle plugged in since the start."""
+        """Take in a dongle plugged in since the start, or plugged in again."""
+        self.dongles = dongle.find()
         radios = bluez.radios()
         known = {r["address"] for r in self.radios}
+        plugs = {r["address"]: r["plug"] for r in self.radios}
+        again = any(plugs.get(r["address"], r["plug"]) != r["plug"] for r in radios)
         if not self.hub:
             if radios != self.radios and bluez.unblocked():
                 self.radios = radios
                 self.error = ""
                 self.choose_receiver()
                 self.inputs.set_slots(len(self.senders()))
-        elif ({r["address"] for r in radios} - known
+        elif ((again or {r["address"] for r in radios} - known)
                 and not any(s.state in ("setup", "ready") for s in self.engine.servers)):
             log("new Bluetooth radio found")
 
             def restart():
                 self.hub_off()
-                self.radios = bluez.all_radios(known)
+                self.radios = bluez.all_radios({r["address"] for r in radios})
                 self.choose_receiver()
                 self.inputs.set_slots(len(self.senders()))
                 self.hub_on()
@@ -239,7 +244,7 @@ class Helper:
             server = servers[slot] if slot < len(servers) else None
             pressed, left, right = self.inputs.state(slot)
             outputs.append({
-                "radio": radio["label"], "on": bool(server and server.enabled),
+                "radio": radio["label"], "address": radio["address"], "on": bool(server and server.enabled),
                 "state": server.state if server else "off",
                 "host": server.host if server else "",
                 "pressed": sorted(pressed), "keys": self.inputs.keys_on(slot),
@@ -249,7 +254,7 @@ class Helper:
                 "searching": bool(receiver and receiver.searching),
                 "nearby": sorted(receiver.found.copy().values(), key=lambda d: d["name"])
                 if receiver else [],
-                "radios": self.radios, "receive": self.receive, "share": self.share,
+                "radios": self.radios, "dongles": self.dongles, "receive": self.receive, "share": self.share,
                 "outputs": outputs,
                 "devices": self.inputs.devices(), "captured": self.inputs.captured}
 

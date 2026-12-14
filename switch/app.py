@@ -25,8 +25,9 @@ from PyQt6.QtWidgets import (
     QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
 
+import dongle
 from inputs import (KEYBOARD, KEYBOARD_LAYOUTS, KEYBOARD_MAPPING, STICK_TARGETS, clean_mapping,
-                    mouse_stick, source_label)
+                    mouse_stick, source_label, swap_letters)
 from padview import PadView, family
 from procon import BUTTONS
 
@@ -256,6 +257,39 @@ class FinderCard(QFrame):
             self.flash.start() if self.help.isVisible() else self.flash.stop()
 
 
+class DongleBar(QWidget):
+    """Says whether the USB dongle is there, working and sending."""
+
+    COLOURS = {"good": "#2f9e44", "wait": "#ffb020", "bad": "#c0392b", "missing": "#c0392b"}
+
+    def __init__(self):
+        super().__init__()
+        self.photo = QPixmap(str(HERE / "dongle.png"))
+        self.picture, self.text = QLabel(), QLabel(wordWrap=True)
+        self.size_shown = 0
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        row.addWidget(self.picture)
+        row.addWidget(self.text, 1)
+
+    def show_state(self, state: dict) -> None:
+        lines = dongle.describe(state["dongles"], state["outputs"])
+        missing = lines[0][0] == "missing"
+        text = "<br>".join(f"<span style='color:{self.COLOURS[level]}'>●</span> "
+                           f"{html.escape(line)}" for level, line in lines)
+        if missing:
+            text = f"<b>{text}</b>"
+            if state["outputs"]:
+                text += "<br>Until then, the built-in Bluetooth is used."
+        self.text.setText(text)
+        height = 110 if missing else 36
+        if height != self.size_shown:
+            self.size_shown = height
+            self.picture.setPixmap(self.photo.scaledToHeight(
+                height, Qt.TransformationMode.SmoothTransformation))
+
+
 class RouteCard(QFrame):
     """One controller: Broadcast [gamepad] to [any device] as [Pro Controller]."""
 
@@ -274,7 +308,7 @@ class RouteCard(QFrame):
         self.mouse_word = QLabel("with", objectName="word")
         self.identity.addItems(IDENTITIES)
         saved = hub.config.get("hosts", {}).get(str(slot))
-        self.target = saved if saved in HOSTS else "any"
+        self.target = saved if saved in HOSTS else "switch"
         self.go = QPushButton("Broadcast", objectName="go")
         self.remap = QPushButton("Remap…")
         self.name = QPushButton("Name…")
@@ -435,17 +469,13 @@ def is_keys(profile: str) -> bool:
 
 
 def built_in_layouts(device: dict) -> dict[str, dict]:
-    """Ready-made layouts for a device. The first is the automatic one."""
+    """Ready-made layouts for a device. The first is what it starts with."""
     if is_keys(device["profile"]):
         return KEYBOARD_LAYOUTS
     standard = {k: list(v) for k, v in device["default"].items()}
-    layouts = {"Automatic": standard}
-    kind = family(device["profile"], device["model"])
-    if kind != "nintendo":
-        swapped = dict(standard, A=standard["B"], B=standard["A"],
-                       X=standard["Y"], Y=standard["X"])
-        layouts["Match the letters (A is A)" if kind == "xbox"
-                else "Swap A/B and X/Y"] = swapped
+    layouts = {"Nintendo Switch Mode": standard}
+    if family(device["profile"], device["model"]) != "nintendo":
+        layouts["Match positions (bottom button is B)"] = swap_letters(standard)
     return layouts
 
 
@@ -829,7 +859,10 @@ class Hub(QMainWindow):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
+        self.dongle = DongleBar()
+        self.dongle.hide()              # until it is known
         layout.addWidget(self.message)
+        layout.addWidget(self.dongle)
         layout.addWidget(self.tabs, 1)
         self.setCentralWidget(body)
         self.set_controls(False)
@@ -892,6 +925,7 @@ class Hub(QMainWindow):
         if self.closing:
             return
         self.state = None
+        self.dongle.hide()
         self.set_controls(False)
         self.message.setObjectName("error")
         self.message.setText(
@@ -929,6 +963,8 @@ class Hub(QMainWindow):
         for card, output in zip(self.cards, state["outputs"]):
             card.show_state(output, state)
         self.show_tabs(state)
+        self.dongle.show_state(state)
+        self.dongle.show()
 
         radios = state["radios"]
         count = len(state["outputs"])

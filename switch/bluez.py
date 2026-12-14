@@ -16,12 +16,13 @@ import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
 
+import dongle as usb_dongle
+
 BLUEZ = "org.bluez"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 AGENT_PATH = "/btgc/agent"
 GAMEPAD_CLASS = "0x002508"
 CONTROL, INTERRUPT = 17, 19             # L2CAP channels fixed by the HID spec
-DONGLES = {("0a5c", "21e8")}            # Kinivo BTD-400
 # In /run, so that even a crash cannot outlive a reboot.
 # Computers choose their driver by this id: Nintendo, Pro Controller.
 CONFIG = Path("/run/btgc-bluetooth.conf")
@@ -74,18 +75,11 @@ def radios() -> list[dict]:
         except (RuntimeError, AttributeError):
             continue
         usb = (path / "device").resolve().parent
-
-        def read(name: str) -> str:
-            try:
-                return (usb / name).read_text().strip()
-            except OSError:
-                return ""
-
-        dongle = (read("removable") == "removable"
-                  or (read("idVendor"), read("idProduct")) in DONGLES)
+        dongle = usb_dongle.is_dongle(usb)
         label = "USB dongle" if dongle else "Built-in Bluetooth"
         found.append({"name": path.name, "address": address, "dongle": dongle,
-                      "label": f"{label} {read('product')}".strip()})
+                      "plug": usb_dongle.plug(usb) if dongle else "",
+                      "label": f"{label} {usb_dongle.read(usb / 'product')}".strip()})
     return sorted(found, key=lambda radio: (not radio["dongle"], radio["name"]))
 
 

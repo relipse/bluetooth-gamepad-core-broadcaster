@@ -131,7 +131,8 @@ KEY_HELP = """\
   Enter          +                   Backspace    -
   Esc            HOME                P            Capture"""
 
-# By position, not label: the bottom button is always B, as on a Pro Controller.
+# By position: the bottom button is B, as on a Pro Controller. Nintendo Switch Mode
+# then swaps these for other makes, so that A is A.
 GAMEPAD_MAPPING = {
     "B": _keys(e.BTN_SOUTH), "A": _keys(e.BTN_EAST),
     "X": _keys(e.BTN_NORTH), "Y": _keys(e.BTN_WEST),
@@ -152,7 +153,7 @@ NUMBERED_MAPPING = {
         ("Y", "B", "A", "X", "L", "R", "ZL", "ZR", "MINUS", "PLUS", "LS", "RS", "HOME"))
 } | {target: GAMEPAD_MAPPING[target] for target in ("UP", "DOWN", "LEFT", "RIGHT")}
 DEADZONE = 0.08
-SONY = 0x054C
+SONY, NINTENDO = 0x054C, 0x057E
 SONY_NAMES = {
     "key:304": "Cross", "key:305": "Circle", "key:307": "Triangle", "key:308": "Square",
     "key:310": "L1", "key:311": "R1", "key:312": "L2", "key:313": "R2",
@@ -179,6 +180,12 @@ COMMON_NAMES = {
     "abs:2+": "Left trigger", "abs:5+": "Right trigger",
     "abs:10+": "Left trigger", "abs:9+": "Right trigger",
 }
+
+
+def swap_letters(mapping: dict) -> dict[str, list[str]]:
+    """A with B and X with Y. Nintendo prints them the other way round."""
+    other = {"A": "B", "B": "A", "X": "Y", "Y": "X"}
+    return {target: list(mapping.get(other.get(target, target), ())) for target in mapping}
 
 
 def source_label(source: str, profile: str) -> str:
@@ -377,6 +384,8 @@ class Gamepad:
             # each other's positions.
             m = self.default_mapping
             m["X"], m["Y"] = m["Y"], m["X"]
+        if device.info.vendor != NINTENDO:
+            self.default_mapping = swap_letters(self.default_mapping)
         self.mapping = self.default_mapping
 
     def _axis(self, code: int) -> float:

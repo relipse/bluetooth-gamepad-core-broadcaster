@@ -310,12 +310,21 @@ class Inputs(unittest.TestCase):
         self.assertEqual(ps.state(), (set(), (0, 0), (0, 0)))
         event(ps, e.EV_KEY, e.BTN_WEST, 1)
         event(xbox, e.EV_KEY, e.BTN_NORTH, 1)          # the X label, at the left
-        self.assertEqual((ps.state()[0], xbox.state()[0]), ({"Y"}, {"Y"}))
+        self.assertEqual((ps.state()[0], xbox.state()[0]), ({"X"}, {"X"}),
+                         "Nintendo Switch Mode: Square and Xbox X are X")
+        event(xbox, e.EV_KEY, e.BTN_NORTH, 0)
+        nintendo = pad("Pro Controller", 0x057E)
+        for p in (ps, xbox, nintendo):
+            event(p, e.EV_KEY, e.BTN_WEST, 0)
+            event(p, e.EV_KEY, e.BTN_SOUTH, 1)
+        self.assertEqual([p.state()[0] for p in (ps, xbox, nintendo)], [{"A"}, {"A"}, {"B"}])
+        event(ps, e.EV_KEY, e.BTN_SOUTH, 0)
+        event(ps, e.EV_KEY, e.BTN_WEST, 1)
         event(ps, e.EV_ABS, e.ABS_RZ, 255)
         event(ps, e.EV_ABS, e.ABS_HAT0X, -1)
         event(ps, e.EV_ABS, e.ABS_Y, -32768)
         pressed, left, _ = ps.state()
-        self.assertEqual((pressed, left), ({"Y", "ZR", "LEFT"}, (0, 1)))
+        self.assertEqual((pressed, left), ({"X", "ZR", "LEFT"}, (0, 1)))
 
         # Remap R2 from ZR to A. The pad also sends R2 as a button, which must
         # not keep the old meaning alive.
@@ -335,7 +344,7 @@ class Inputs(unittest.TestCase):
         pad = Gamepad(NS(name="USB Gamepad", uniq="", phys="usb-1", path="", info=NS(vendor=0x79, product=6),
                          active_keys=lambda: [e.BTN_TRIGGER + 1],
                          capabilities=lambda: {e.EV_ABS: axes, e.EV_KEY: keys}))
-        self.assertEqual(pad.state(), ({"B"}, (0, 0), (0, 0)))
+        self.assertEqual(pad.state(), ({"A"}, (0, 0), (0, 0)))
         pad.feed(NS(type=e.EV_ABS, code=e.ABS_RZ, value=0))
         self.assertEqual(pad.state()[2], (0, 1))            # second stick, not a trigger
 
@@ -351,6 +360,52 @@ class Inputs(unittest.TestCase):
         self.assertEqual(shared.state()[0], {"A"})
         self.assertEqual(source_label("key:304", "054c:09cc"), "Cross")
         self.assertEqual(source_label("key:30", "keyboard"), "A")
+
+
+class Dongle(unittest.TestCase):
+    UP = "hci0: Type: Primary  Bus: USB\n\tBD Address: 5C:F3:70:00:00:01  ACL MTU: 1\n\tUP RUNNING PSCAN"
+
+    def test_find(self):
+        import tempfile
+        from pathlib import Path
+        from dongle import find
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            usb = Path(root)
+
+            def device(name, **values):
+                (usb / name).mkdir(exist_ok=True)
+                for key, value in values.items():
+                    (usb / name / key).write_text(value + "\n")
+
+            def status(text=""):
+                return [d["status"] for d in find(usb, lambda name: text)]
+
+            device("1-1", removable="removable", idVendor="0781", bDeviceClass="00")
+            device("1-9", removable="fixed", idVendor="8087", bDeviceClass="e0",
+                   bDeviceSubClass="01", bDeviceProtocol="01")
+            self.assertEqual(status(), [], "a memory stick and the built-in radio")
+            device("1-2", removable="unknown", idVendor="0a5c", idProduct="21e8")
+            self.assertEqual(status(), ["dead"], "plugged in, but Linux has no radio")
+            (usb / "1-2/1-2:1.0/bluetooth/hci0").mkdir(parents=True)
+            self.assertEqual(status(), ["dead"], "does not answer")
+            self.assertEqual(status(self.UP.replace("UP RUNNING PSCAN", "DOWN")), ["off"])
+            self.assertEqual(status(self.UP), ["on"])
+            self.assertEqual(status(self.UP + " ISCAN"), ["visible"])
+            device("1-3", removable="removable", bDeviceClass="e0", bDeviceSubClass="01",
+                   bDeviceProtocol="01")
+            self.assertEqual(status(self.UP), ["on", "dead"], "any make counts")
+
+    def test_describe(self):
+        from dongle import describe
+
+        def level(status, state="off"):
+            return describe([{"address": "a", "status": status}],
+                            [{"address": "a", "state": state, "host": "Switch"}])[0][0]
+
+        self.assertEqual(describe([], [])[0][0], "missing")
+        self.assertEqual([level("dead"), level("off"), level("on"), level("on", "waiting"),
+                          level("visible", "waiting"), level("on", "ready")],
+                         ["bad", "wait", "wait", "wait", "good", "good"])
 
 
 if __name__ == "__main__":
