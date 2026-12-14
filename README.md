@@ -213,3 +213,8 @@ Settings → Controller anywhere.
 
 See `PROTOCOL.md` for the wire format and `PLATFORMS.md` for what each operating
 system can and cannot host.
+
+## License
+
+[GPL-3.0](LICENSE). Parts of Controller Hub come from NXBT under the MIT license, see
+[switch/LICENSE-NXBT](switch/LICENSE-NXBT).
