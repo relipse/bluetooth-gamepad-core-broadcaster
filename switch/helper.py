@@ -298,7 +298,7 @@ class Helper:
                 pass
 
 
-if __name__ == "__main__":
+def main() -> int:
     if os.geteuid() != 0:
         sys.exit("helper.py is started by app.py")
     # Closing the terminal must not skip the cleanup; stdin closing ends us.
@@ -307,3 +307,8 @@ if __name__ == "__main__":
     # Ctrl+C in the terminal reaches the app, which then closes our stdin.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     Helper().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

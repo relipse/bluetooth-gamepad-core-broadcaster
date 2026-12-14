@@ -30,6 +30,16 @@ folder holding the `.deb`, or make the release public.
 
 Afterwards it is in the menu, or run `kinsman-controller-hub`.
 
+### Or one file, without installing
+
+`Controller-Hub-linux-x86_64` on the releases page has everything in it, for Ubuntu
+22.04, Debian 12, Mint 21 or newer on an Intel or AMD computer:
+
+    chmod +x Controller-Hub-linux-x86_64 && ./Controller-Hub-linux-x86_64
+
+It asks for your password, since taking over Bluetooth needs root.
+`switch/build_exe.sh` builds it.
+
 ## Use
 
 1. Start it. It looks for controllers straight away.

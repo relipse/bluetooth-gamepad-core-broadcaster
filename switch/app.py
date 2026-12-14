@@ -947,7 +947,10 @@ class Hub(QMainWindow):
     # -- helper --------------------------------------------------------------
 
     def start_helper(self) -> None:
-        command = [sys.executable or "/usr/bin/python3", "-B", str(HERE / "helper.py")]
+        if getattr(sys, "frozen", False):       # the single-file program, see main.py
+            command = [os.path.abspath(sys.executable), "--helper"]
+        else:
+            command = [sys.executable or "/usr/bin/python3", "-B", str(HERE / "helper.py")]
         # Use sudo where it needs no password, else ask with the desktop's own dialog.
         quiet = subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
         program = ["sudo", "-n"] if quiet else ["pkexec"]
@@ -1222,12 +1225,15 @@ class Hub(QMainWindow):
         event.accept()
 
 
-def main() -> int:
+def main(problem: str = "") -> int:
     app = QApplication(sys.argv)
     app.setApplicationName(NAME)
     app.setDesktopFileName("kinsman-controller-hub")
     app.setWindowIcon(QIcon(str(HERE / "icon.svg")))
     app.setStyleSheet(STYLE)
+    if problem:
+        QMessageBox.critical(None, NAME, problem)
+        return 1
     hub = Hub()
     signal.signal(signal.SIGINT, lambda *_: hub.close())
     signal.signal(signal.SIGTERM, lambda *_: hub.close())
