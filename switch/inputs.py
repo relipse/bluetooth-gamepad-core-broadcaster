@@ -9,9 +9,10 @@ Each can be routed to a controller of its own. Those that are not go together
 under the id "keyboard".
 
 A physical control is named by a string, its "source": "key:304" is a key or
-button, "abs:16-" an axis pushed negative. A mapping is {target: [sources]},
+button, "abs:16-" an axis pushed negative, "touch:left" a click on the left half of a
+PlayStation touchpad. A mapping is {target: [sources]},
 where a target is a Pro Controller button or, for the keyboard, a stick
-direction. "MOUSE_STICK" in a keyboard mapping says which stick the mouse moves. Mappings belong to a profile: a gamepad model's USB
+direction. "MOUSE_STICK" says which stick the mouse, or the touchpad, moves. Mappings belong to a profile: a gamepad model's USB
 id, so every PS4 controller shares one, or for keys the controller they play
 ("keyboard", "keyboard:2"), so two players can share one keyboard.
 """
@@ -153,6 +154,7 @@ NUMBERED_MAPPING = {
         ("Y", "B", "A", "X", "L", "R", "ZL", "ZR", "MINUS", "PLUS", "LS", "RS", "HOME"))
 } | {target: GAMEPAD_MAPPING[target] for target in ("UP", "DOWN", "LEFT", "RIGHT")}
 DEADZONE = 0.08
+TOUCH = ("touch:left", "touch:right")   # clicking either half of a touchpad
 SONY, NINTENDO = 0x054C, 0x057E
 SONY_NAMES = {
     "key:304": "Cross", "key:305": "Circle", "key:307": "Triangle", "key:308": "Square",
@@ -191,6 +193,8 @@ def swap_letters(mapping: dict) -> dict[str, list[str]]:
 
 def source_label(source: str, profile: str) -> str:
     """What is printed on the control, as far as that can be known."""
+    if source in TOUCH:
+        return f"Touchpad {source.partition(':')[2]}"
     if profile.startswith(f"{SONY:04x}:") and source in SONY_NAMES:
         return SONY_NAMES[source]
     if source in MOUSE_NAMES:
@@ -354,6 +358,11 @@ def keyboard_state(held: set[str], mapping=KEYBOARD_MAPPING):
     return targets & BUTTONS.keys(), left, right
 
 
+def is_touchpad(vendor: int, keys: set[int], axes: list) -> bool:
+    """The touchpad of a PlayStation controller, which Linux lists as a device of its own."""
+    return vendor == SONY and {e.BTN_LEFT, e.BTN_TOUCH} <= keys and e.ABS_X in dict(axes)
+
+
 def is_gamepad(keys: set[int], axes: list) -> bool:
     if e.BTN_SOUTH in keys:
         return True
@@ -399,6 +408,57 @@ class Gamepad:
         if device.info.vendor != NINTENDO:
             self.default_mapping = swap_letters(self.default_mapping)
         self.mapping = self.default_mapping
+        self.touch: evdev.InputDevice | None = None
+        self.touch_grabbed = False      # taken from the desktop, where it moves the pointer
+        self.let_go_of_touch()
+        if device.info.vendor == SONY:
+            # The one button a PlayStation controller otherwise lacks.
+            self.default_mapping["CAPTURE"] = self.default_mapping["CAPTURE"] + list(TOUCH)
+
+    # -- touchpad ------------------------------------------------------------
+
+    def let_go_of_touch(self) -> None:
+        self.clicked: str | None = None
+        self.finger: dict[int, int | None] = {e.ABS_X: None, e.ABS_Y: None}
+        self.slide = Mouse()
+
+    def add_touch(self, device: evdev.InputDevice) -> None:
+        self.touch, self.touch_grabbed = device, False
+        self.let_go_of_touch()
+        info = dict(device.capabilities().get(e.EV_ABS, []))[e.ABS_X]
+        self.touch_middle, self.touch_x = (info.min + info.max) / 2, info.value
+        self.available = sorted({*self.available, *TOUCH})
+
+    def drop_touch(self) -> None:
+        if self.touch:
+            self.touch.close()          # this also releases a grab
+        self.touch = None
+        self.let_go_of_touch()
+        self.available = [source for source in self.available if source not in TOUCH]
+
+    def grab_touch(self, want: bool) -> None:
+        if self.touch and want != self.touch_grabbed:
+            try:
+                self.touch.grab() if want else self.touch.ungrab()
+                self.touch_grabbed = want
+            except OSError:
+                pass                    # unplugged, or someone else has it
+            self.let_go_of_touch()
+
+    def feed_touch(self, event) -> None:
+        if event.type == e.EV_KEY and event.code == e.BTN_LEFT:
+            # Kept until let go, wherever the finger slides meanwhile.
+            self.clicked = (TOUCH[self.touch_x > self.touch_middle] if event.value else None)
+        elif event.type == e.EV_KEY and event.code == e.BTN_TOUCH:
+            self.finger = {e.ABS_X: None, e.ABS_Y: None}
+        elif event.type == e.EV_ABS and event.code in self.finger:
+            if event.code == e.ABS_X:
+                self.touch_x = event.value
+            before, self.finger[event.code] = self.finger[event.code], event.value
+            if before is not None:
+                moved = event.value - before
+                self.slide.move(*((moved, 0) if event.code == e.ABS_X else (0, moved)),
+                                time.monotonic())
 
     def _axis(self, code: int) -> float:
         info = self.info.get(code)
@@ -416,6 +476,8 @@ class Gamepad:
     def sources(self) -> set[str]:
         """Every control held down right now, other than the sticks."""
         held = {f"key:{k}" for k in self.keys - self.hidden_keys}
+        if self.clicked:
+            held.add(self.clicked)
         for code in self.triggers:
             info = self.info[code]
             if self.axes[code] > info.min + (info.max - info.min) * 0.3:
@@ -425,11 +487,15 @@ class Gamepad:
                 held.add(f"abs:{code}{'+' if self.axes[code] > 0 else '-'}")
         return held
 
-    def state(self):
+    def state(self, speed: float = 1.0):
         # evdev is +Y down, the console +Y up.
+        sticks = {"left": (self._axis(e.ABS_X), -self._axis(e.ABS_Y) + 0.0),
+                  "right": (self._axis(self.right_axes[0]), -self._axis(self.right_axes[1]) + 0.0)}
+        slides = (self.mapping.get("MOUSE_STICK") or ["none"])[0]
+        if sticks.get(slides) == (0.0, 0.0):    # the stick itself comes first
+            sticks[slides] = self.slide.stick(time.monotonic(), speed)
         return (targets_for(self.sources(), self.mapping) & BUTTONS.keys(),
-                (self._axis(e.ABS_X), -self._axis(e.ABS_Y) + 0.0),
-                (self._axis(self.right_axes[0]), -self._axis(self.right_axes[1]) + 0.0))
+                sticks["left"], sticks["right"])
 
 
 class Inputs:
@@ -466,7 +532,11 @@ class Inputs:
         with self.lock:
             self.slots = max(1, count)
             for device, slots in self.routes.items():
-                self.routes[device] = {slot for slot in slots if slot < self.slots}
+                kept = {slot for slot in slots if slot < self.slots}
+                if slots and not kept and device != KEYBOARD and device not in self.desks:
+                    # Its radio went away, perhaps only while Bluetooth restarts.
+                    self.placed.discard(device)
+                self.routes[device] = kept
 
     def route(self, slot: int, device: str | None, mouse: str | None = None) -> None:
         """Make one device, or none, play a controller. A device may play several.
@@ -556,7 +626,7 @@ class Inputs:
                               "profile": pad.profile,
                               "slots": sorted(self.routes.get(pad.id, ())), "mapping": pad.mapping,
                               "default": pad.default_mapping,
-                              "sources": pad.available,
+                              "sources": pad.available, "touch": pad.touch is not None,
                               "held": sorted(pad.sources()),
                               "sticks": [[round(v, 1) for v in stick]
                                          for stick in pad.state()[1:]]})
@@ -580,6 +650,8 @@ class Inputs:
         paths = set(evdev.list_devices())
         self._ignored &= paths
         known = self.pads.keys() | {path for desk in self.desks.values() for path in desk.nodes}
+        known |= {pad.touch.path for pad in self.pads.values() if pad.touch}
+        touchpads = []
         for path in sorted(paths - self._ignored - known):
             try:
                 device = evdev.InputDevice(path)
@@ -589,7 +661,10 @@ class Inputs:
                     pad = Gamepad(device)
                     pad.mapping = self.mappings.get(pad.profile) or pad.default_mapping
                     self.pads[path] = pad
-                    self.log(f"gamepad: {pad.name}")
+                    self.log(f"gamepad: {pad.name} "
+                             f"({'Bluetooth' if device.info.bustype == e.BUS_BLUETOOTH else 'USB'})")
+                elif is_touchpad(device.info.vendor, keys, capabilities.get(e.EV_ABS, [])):
+                    touchpads.append(device)
                 elif kind := desk_kind(device.name, device.info.bustype, keys,
                                        capabilities.get(e.EV_REL, [])):
                     self._add_desk(device, kind)
@@ -598,7 +673,16 @@ class Inputs:
                     self._ignored.add(path)
             except OSError:
                 continue                # vanished or not ready; next scan
+        for device in touchpads:
+            pad = next((p for p in self.pads.values() if device.uniq and not p.touch
+                        and p.device.uniq == device.uniq), None)
+            if pad:
+                pad.add_touch(device)
+            else:
+                device.close()          # its controller may follow; next scan
         self._place_new_pads()
+        for pad in self.pads.values():
+            pad.grab_touch(bool(self.routes.get(pad.id)))
 
     def _add_desk(self, device: evdev.InputDevice, kind: str) -> None:
         device_id, name = Desk.identify(device, kind)
@@ -701,6 +785,7 @@ class Inputs:
             devices = {node.fd: (path, node, desk) for desk in self.desks.values()
                        for path, node in desk.nodes.items()}
             devices |= {p.device.fd: (path, p.device, p) for path, p in self.pads.items()}
+            devices |= {p.touch.fd: (path, p.touch, p) for path, p in self.pads.items() if p.touch}
         if not devices:
             time.sleep(timeout)
         ready = select.select(list(devices), [], [], timeout)[0] if devices else []
@@ -712,8 +797,9 @@ class Inputs:
             path, node, owner = devices[fd]
             try:
                 if isinstance(owner, Gamepad):
+                    feed = owner.feed_touch if node is owner.touch else owner.feed
                     for event in node.read():
-                        owner.feed(event)
+                        feed(event)
                     if self.learning == owner.id:
                         held = owner.sources()
                         fresh = held - self._before_learning
@@ -724,8 +810,12 @@ class Inputs:
                     for event in node.read():
                         self._key(event, owner)
             except OSError:
+                if isinstance(owner, Gamepad) and node is owner.touch:
+                    owner.drop_touch()
+                    continue
                 self.log(f"{owner.name} unplugged")
                 if isinstance(owner, Gamepad):
+                    owner.drop_touch()
                     self.pads.pop(path, None)
                 else:
                     owner.nodes.pop(path, None)
@@ -752,7 +842,7 @@ class Inputs:
             for pad in self.pads.values():
                 if slot not in self.routes.get(pad.id, ()) or self.learning == pad.id:
                     continue
-                buttons, pad_left, pad_right = pad.state()
+                buttons, pad_left, pad_right = pad.state(self.mouse_speed)
                 pressed = pressed | buttons
                 left = pad_left if pad_left != (0.0, 0.0) else left
                 right = pad_right if pad_right != (0.0, 0.0) else right
@@ -770,6 +860,7 @@ class Inputs:
 
     def close(self) -> None:
         nodes = [node for desk in self.desks.values() for node in desk.nodes.values()]
+        nodes += [p.touch for p in self.pads.values() if p.touch]
         for device in [*nodes, *(p.device for p in self.pads.values())]:
             try:
                 device.close()          # closing also releases a grab

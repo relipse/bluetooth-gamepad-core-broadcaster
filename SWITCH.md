@@ -102,11 +102,33 @@ own limit. Raise the camera sensitivity in the game first, then the mouse speed.
    keyboard stay with the computer. F12 or Esc three times on any keyboard stops it.
 3. To play with one keyboard and that mouse, choose the keyboard, then the mouse beside it.
 
+## The PlayStation touchpad
+
+Clicking it is **Capture**, the one button a PlayStation controller otherwise lacks. The
+left and right half are separate buttons, so each can be set to anything under **Remap…**.
+There, sliding a finger can also move a stick, which suits aiming. While the controller
+plays, its touchpad no longer moves the computer's pointer.
+
+To have several buttons do the same thing, tick **Add to what is already set** there.
+
+## Cable and Bluetooth together
+
+Wired and wireless controllers, mice and keyboards all work at once. A PlayStation
+controller can change from one to the other while on. A controller with its own mode
+switch (8BitDo, for example) in Bluetooth mode uses the cable only for charging: pair
+it under **Find controllers**, or switch it to its wired mode.
+
 ## How many controllers
 
 One for each Bluetooth radio, with no limit in the program (a Switch accepts 8): a
 laptop alone gives one, with one USB dongle two, with three dongles four. Every
 radio appears to the console as its own Pro Controller.
+
+Every connected controller has a tab. One with a red light has no radio left: plug in
+another dongle. During a game its tab then offers **Use the new dongle now**, since that
+restarts Bluetooth and drops everyone for about half a minute.
+
+**Settings > Check for updates** finds and installs a newer version.
 
 Wireless gamepads connect to the built-in radio, which broadcasts a controller as
 well. If gamepads lag or drop out, turn that off under *Settings*, or plug them in
@@ -154,7 +176,9 @@ players* layouts.
 - A real DualShock 4 in pairing mode was found, paired and broadcast by 1.2.1 with
   nothing clicked.
 
-Not yet confirmed: a real Switch or Switch 2, one radio carrying a wireless gamepad
+- A real Switch accepted two controllers at once from 1.7.0.
+
+Not yet confirmed: more than two at once on a real Switch, one radio carrying a wireless gamepad
 and a console at the same moment, real PS5/Xbox pads, and button
 input on the Mac.
 

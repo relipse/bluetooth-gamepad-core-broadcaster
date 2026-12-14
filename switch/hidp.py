@@ -70,6 +70,36 @@ def stored_descriptor(adapter: str, device: str) -> bytes | None:
     return None
 
 
+class Refused:
+    """Gives a PlayStation controller a second chance on its other connection.
+
+    Linux refuses the cable while the same controller is on Bluetooth, and the other
+    way round, and does not try again when the first connection ends. The controller
+    is then plugged in but dead.
+    """
+
+    def __init__(self, hid: Path = Path("/sys/bus/hid")):
+        self.hid = hid
+        self.before: set[str] = set()
+
+    def retry(self) -> list[str]:
+        """Call now and then. Acts only when a device has come or gone."""
+        devices = {path.name: path for path in (self.hid / "devices").glob("*:054C:*")}
+        if devices.keys() == self.before:
+            return []
+        self.before = set(devices)
+        woken = []
+        for name, path in devices.items():
+            if not (path / "driver").exists():
+                try:
+                    (self.hid / "drivers_probe").write_text(name)
+                except OSError:
+                    continue
+                if (path / "driver").exists():
+                    woken.append(name)
+        return woken
+
+
 def attach(control: socket.socket, interrupt: socket.socket, descriptor: bytes, name: str,
            vendor: int, product: int, version: int) -> None:
     """Make the kernel drive a connected gamepad. It keeps its own hold on the sockets."""

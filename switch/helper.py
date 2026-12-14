@@ -9,7 +9,7 @@ With `auto` on, which it is at first, it looks for wireless gamepads by itself
 and broadcasts every controller that has a gamepad.
 
 Commands: broadcast {slot, on} | route {slot, device, mouse} | receive {radio} | share {on}
-          search | auto {on} | hub_off | capture {on} | learn {device} | mappings {mappings}
+          search | auto {on} | hub_off | use_radios | capture {on} | learn {device} | mappings {mappings}
           mouse {speed}
 Events:   state {...} | log {text} | learned {device, source} | next_layout {slot}
 """
@@ -27,6 +27,7 @@ import traceback
 
 import bluez
 import dongle
+import hidp
 from engine import Engine
 from inputs import Inputs
 
@@ -74,6 +75,8 @@ class Helper:
         self.stopped: set[int] = set()  # controllers the user switched off
         self.jobs: queue.Queue = queue.Queue()
         self.next_radio_check = 0.0
+        self.refused = hidp.Refused()
+        self.unused = 0                 # radios plugged in during a game, not in use yet
         self.closing = False
 
     def choose_receiver(self) -> None:
@@ -149,28 +152,34 @@ class Helper:
 
     def check_radios(self) -> None:
         """Take in a dongle plugged in since the start, or plugged in again."""
+        for _ in self.refused.retry():
+            log("a controller switched between cable and Bluetooth")
         self.dongles = dongle.find()
         radios = bluez.radios()
-        known = {r["address"] for r in self.radios}
         plugs = {r["address"]: r["plug"] for r in self.radios}
-        again = any(plugs.get(r["address"], r["plug"]) != r["plug"] for r in radios)
+        fresh = [r for r in radios if plugs.get(r["address"]) != r["plug"]]
+        playing = self.hub and any(s.state in ("setup", "ready") for s in self.engine.servers)
+        # Taking in a radio restarts Bluetooth, so during a game the user decides when.
+        self.unused = len(fresh) if playing else 0
         if not self.hub:
             if radios != self.radios and bluez.unblocked():
                 self.radios = radios
                 self.error = ""
                 self.choose_receiver()
                 self.inputs.set_slots(len(self.senders()))
-        elif ((again or {r["address"] for r in radios} - known)
-                and not any(s.state in ("setup", "ready") for s in self.engine.servers)):
+        elif fresh and not playing:
             log("new Bluetooth radio found")
+            self.jobs.put(("Adding the new radio", self.use_radios))
 
-            def restart():
-                self.hub_off()
-                self.radios = bluez.all_radios({r["address"] for r in radios})
-                self.choose_receiver()
-                self.inputs.set_slots(len(self.senders()))
-                self.hub_on()
-            self.jobs.put(("Adding the new radio", restart))
+    def use_radios(self) -> None:
+        """Start again with every radio there is now."""
+        self.unused = 0
+        present = {r["address"] for r in bluez.radios()}
+        self.hub_off()
+        self.radios = bluez.all_radios(present)
+        self.choose_receiver()
+        self.inputs.set_slots(len(self.senders()))
+        self.hub_on()
 
     def set_receiver(self, address: str | None) -> None:
         self.hub_off()                  # roles are fixed while the hub runs
@@ -194,6 +203,8 @@ class Helper:
                            lambda: self.broadcast(slot, on)))
         elif kind == "search":
             self.jobs.put(("Getting ready", self.search))
+        elif kind == "use_radios":
+            self.jobs.put(("Adding the new dongle", self.use_radios))
         elif kind == "auto":
             self.auto, self.error = bool(message["on"]), ""
             self.stopped.clear()
@@ -255,7 +266,7 @@ class Helper:
                 "nearby": sorted(receiver.found.copy().values(), key=lambda d: d["name"])
                 if receiver else [],
                 "radios": self.radios, "dongles": self.dongles, "receive": self.receive, "share": self.share,
-                "outputs": outputs,
+                "outputs": outputs, "unused": self.unused,
                 "devices": self.inputs.devices(), "captured": self.inputs.captured}
 
     def run(self) -> None:

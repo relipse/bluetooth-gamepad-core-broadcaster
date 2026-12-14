@@ -83,7 +83,10 @@ def describe(dongles: list[dict], outputs: list[dict]) -> list[tuple[str, str]]:
         name = f"USB dongle {i + 1}" if len(dongles) > 1 else "USB dongle"
         output = next((o for o in outputs if o["address"] == dongle["address"]), None)
         state = output["state"] if output else "off"
-        if dongle["status"] == "dead":
+        if dongle["address"] and dongle["address"] in {d["address"] for d in dongles[:i]}:
+            line = ("bad", "has the same address as another one, so only one of them can play. "
+                           "Use a different make.")
+        elif dongle["status"] == "dead":
             line = ("bad", "is plugged in but not working. Unplug it, then try another USB port.")
         elif dongle["status"] == "off":
             line = ("wait", "is plugged in, but its radio is off.")

@@ -91,7 +91,8 @@ def playstation_parts() -> list[Part]:
         *dpad(108, 102, DPAD),
         *face(332, 102, ((NORTH, "△", "#59d4a8"), (SOUTH, "✕", "#8fb4ff"),
                          (WEST, "□", "#f0a0d0"), (EAST, "○", "#ff8080"))),
-        Part((), QRectF(168, 58, 104, 52), "", "box"),          # touchpad
+        Part(("touch:left",), QRectF(168, 58, 52, 52), "", "box"),
+        Part(("touch:right",), QRectF(220, 58, 52, 52), "", "box"),
         Part(SELECT, QRectF(148, 62, 12, 22), "", "box"),
         Part(START, QRectF(280, 62, 12, 22), "", "box"),
         Part(L3, circle(165, 160, 27), "", "stick", stick=0),

@@ -14,10 +14,12 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QProcess, Qt, QTimer
+from PyQt6.QtCore import QEvent, QProcess, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -26,13 +28,17 @@ from PyQt6.QtWidgets import (
 )
 
 import dongle
-from inputs import (KEYBOARD, KEYBOARD_LAYOUTS, KEYBOARD_MAPPING, STICK_TARGETS, clean_mapping,
+import update
+from about import GAMES, TESTIMONY
+from inputs import (KEYBOARD, KEYBOARD_LAYOUTS, KEYBOARD_MAPPING, STICK_TARGETS, TOUCH, clean_mapping,
                     mouse_stick, source_label, swap_letters)
 from padview import PadView, family
 from procon import BUTTONS
+from version import VERSION
 
 NAME = "Kinsman Controller Hub"
 HERE = Path(__file__).resolve().parent
+PROGRAM = Path(sys.executable).resolve()
 CONFIG = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
           / "kinsman-controller-hub.json")
 OLD_CONFIG = CONFIG.with_name("controller-hub.json")     # its name before 1.1
@@ -93,9 +99,22 @@ QPushButton#go[on="false"]:disabled { background: #a0a0a0; }
 def load_config() -> dict:
     try:
         config = json.loads((CONFIG if CONFIG.exists() else OLD_CONFIG).read_text())
-        return config if isinstance(config, dict) else {}
     except (OSError, ValueError):
         return {}
+    return add_touch(config) if isinstance(config, dict) else {}
+
+
+def add_touch(config: dict) -> dict:
+    """Once, give layouts saved before 1.8 the touchpad, which did nothing then."""
+    if not config.get("touch"):
+        config["touch"] = True
+        kept = [(config.get("mappings") or {}).items()]
+        kept += [((profile, layout) for layout in layouts.values())
+                 for profile, layouts in (config.get("layouts") or {}).items()]
+        for profile, mapping in (pair for pairs in kept for pair in pairs):
+            if profile.startswith("054c:") and isinstance(mapping, dict):
+                mapping["CAPTURE"] = [*mapping.get("CAPTURE", ()), *TOUCH]
+    return config
 
 
 def save_config(config: dict) -> None:
@@ -540,6 +559,162 @@ class RouteCard(QFrame):
         self.light = {"ready": "#2f9e44", "off": "#a8adb6"}.get(output["state"], "#ffb020")
 
 
+class SpareCard(QFrame):
+    """A controller that is connected, with no radio left to play through."""
+
+    def __init__(self, hub: "Hub"):
+        super().__init__()
+        self.view = PadView("")
+        self.text = QLabel(wordWrap=True)
+        self.use = QPushButton("Use the new dongle now", objectName="go")
+        self.use.setProperty("on", "false")
+        self.use.clicked.connect(lambda: hub.send("use_radios"))
+        row = QHBoxLayout()
+        row.addWidget(self.text, 1)
+        row.addWidget(self.use)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.addWidget(self.view, 1)
+        layout.addLayout(row)
+
+    def show_state(self, device: dict, state: dict) -> None:
+        show_device(self.view, device)
+        self.use.setVisible(bool(state.get("unused")))
+        self.use.setEnabled(not state["busy"])
+        name = html.escape(device["name"])
+        if state.get("unused"):
+            self.text.setText(
+                f"<b>New dongle found for {name}.</b> Using it restarts the hub: everyone's "
+                "controller drops out for about half a minute, then press any button to return.")
+            return
+        count = len(state["outputs"])
+        have = "one Bluetooth radio" if count == 1 else f"{count} Bluetooth radios"
+        self.text.setText(
+            f"<b>{name} is connected, but needs a Bluetooth radio of its own.</b> Each radio can "
+            f"be only one Pro Controller, and this computer has {have} to play with. Plug in one "
+            "more USB Bluetooth dongle for each extra controller. "
+            "To swap instead, choose this one next to Broadcast in another tab.")
+
+
+class UpdateRow(QWidget):
+    """Version, and a button that looks for a newer one and then installs it."""
+
+    told = pyqtSignal(str, object)      # from the thread that does the waiting
+
+    def __init__(self, hub: "Hub"):
+        super().__init__()
+        self.hub, self.release = hub, None
+        self.kind = update.how_installed(HERE)
+        self.text = QLabel(f"Version {VERSION}", wordWrap=True)
+        self.button = QPushButton("Check for updates")
+        self.button.clicked.connect(self.clicked)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.text, 1)
+        row.addWidget(self.button)
+        self.told.connect(self.hear)
+        self.installer = QProcess(self)
+        self.installer.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.installer.finished.connect(self.installed)
+
+    def say(self, text: str, button: str = "", enabled: bool = True) -> None:
+        self.text.setText(f"Version {VERSION}. {text}")
+        self.button.setText(button or self.button.text())
+        self.button.setEnabled(enabled)
+
+    def clicked(self) -> None:
+        if self.release:
+            self.say("Downloading…", enabled=False)
+            self.start(self.fetch)
+        else:
+            self.say("Checking…", enabled=False)
+            self.start(lambda: self.told.emit("checked", update.check(self.kind)))
+
+    def start(self, work) -> None:
+        def run():
+            try:
+                work()
+            except Exception as exc:    # no network, full disk: shown, and can be retried
+                self.told.emit("failed", str(exc) or type(exc).__name__)
+        threading.Thread(target=run, daemon=True).start()
+
+    def fetch(self) -> None:
+        # The single file is swapped for the new one, so that must be beside it.
+        folder = PROGRAM.parent if self.kind == "file" else tempfile.gettempdir()
+        self.told.emit("fetched", update.download(
+            self.release, folder, lambda percent: self.told.emit("progress", percent)))
+
+    def hear(self, what: str, value) -> None:
+        if what == "failed":
+            self.say(f"That did not work: {value}", "Try again")
+        elif what == "progress":
+            self.say(f"Downloading… {value}%", enabled=False)
+        elif what == "checked":
+            if not value:
+                self.say("No release was found.", "Check again")
+            elif update.number(value["version"]) <= update.number(VERSION):
+                self.say("This is the newest.", "Check again")
+            elif self.kind == "source":
+                self.say(f"{value['version']} is out. This copy runs from source: use git pull.",
+                         "Check again")
+            else:
+                self.release = value
+                self.say(f"{value['version']} is out. Updating restarts the hub, so finish your "
+                         "game first.", f"Update to {value['version']}")
+        elif what == "fetched" and self.kind == "file":
+            try:
+                os.replace(value, PROGRAM)
+            except OSError as exc:
+                self.hear("failed", exc)
+                return
+            self.hub.restart()
+        elif what == "fetched":
+            self.package = value
+            self.say("Installing…", enabled=False)
+            program, *rest = [*as_root(), *update.install_command(value)]
+            self.installer.start(program, rest)
+
+    def installed(self, code: int, *_) -> None:
+        output = bytes(self.installer.readAll()).decode(errors="replace").strip()
+        self.hub.write_log(output)
+        self.package.unlink(missing_ok=True)
+        if code == 0:
+            self.hub.restart()
+        elif code in (126, 127):
+            self.say("Permission to install was not given.", "Try again")
+        else:
+            self.say("Installing failed. The reason is in the list below.", "Try again")
+
+
+def about_page() -> QScrollArea:
+    story = "".join(
+        f"<blockquote><i>{html.escape(text)}</i></blockquote>" if quote
+        else f"<p>{html.escape(text)}</p>" for text, quote in TESTIMONY)
+    games = "".join(
+        f"<p><b>{html.escape(name)}</b><br>{html.escape(blurb)}<br><a href='{url}'>{site}</a></p>"
+        for name, blurb, url, site in GAMES)
+    label = QLabel(
+        f"<p><b>{NAME} {VERSION}</b>, by James Kinsman<br>"
+        "<a href='https://kinsman.cc/any-controller-for-switch/'>"
+        "kinsman.cc/any-controller-for-switch</a><br>Free and open source under GPL-3.0.</p>"
+        f"<h2>How I came to Christ</h2>{story}<h2>Strategy card games</h2>{games}",
+        wordWrap=True, openExternalLinks=True)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+    label.setAlignment(Qt.AlignmentFlag.AlignTop)
+    label.setContentsMargins(14, 4, 14, 12)
+    label.setMaximumWidth(680)
+    page = QScrollArea(widgetResizable=True)
+    page.setFrameShape(QFrame.Shape.NoFrame)
+    page.setWidget(label)
+    return page
+
+
+def as_root() -> list[str]:
+    """Use sudo where it needs no password, else ask with the desktop's own dialog."""
+    quiet = subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+    return ["sudo", "-n"] if quiet else ["pkexec"]
+
+
 def is_keys(profile: str) -> bool:
     """Each controller has its own key mapping: "keyboard", "keyboard:2"."""
     return profile.startswith(KEYBOARD)
@@ -673,6 +848,20 @@ class RemapDialog(QDialog):
             self.mouse_area.setFixedHeight(48)
             layout.addWidget(self.mouse_area)
             QApplication.instance().installEventFilter(self)
+        elif device.get("touch"):
+            self.mouse = QComboBox()
+            for name, key in (("Nothing", "none"), ("Right stick (camera, aiming)", "right"),
+                              ("Left stick (movement)", "left")):
+                self.mouse.addItem(name, key)
+            self.mouse.activated.connect(lambda: self.use(
+                {**self.mapping, "MOUSE_STICK": [self.mouse.currentData()]}))
+            slide = QHBoxLayout()
+            slide.addWidget(QLabel("Sliding on the touchpad moves"))
+            slide.addWidget(self.mouse)
+            slide.addStretch()
+            layout.addLayout(slide)
+        self.adding = QCheckBox("Add to what is already set, so several buttons do the same")
+        layout.addWidget(self.adding)
         layout.addWidget(scroll, 2)
         layout.addLayout(row)
 
@@ -706,6 +895,9 @@ class RemapDialog(QDialog):
         if self.keys:
             self.mouse.setCurrentIndex(self.mouse.findData(mouse_stick(self.mapping)))
             self.mouse_area.setCurrentIndex(1 if self.waiting else 0)
+        elif self.device.get("touch"):
+            self.mouse.setCurrentIndex(max(0, self.mouse.findData(
+                (self.mapping.get("MOUSE_STICK") or ["none"])[0])))
         for target, button in self.buttons.items():
             # A trigger is listed under several names; show each label once.
             labels = dict.fromkeys(source_label(s, self.profile)
@@ -719,7 +911,7 @@ class RemapDialog(QDialog):
         guiding = bool(self.guide)
         for widget in (self.back, self.skip, self.stop, self.progress):
             widget.setVisible(guiding)
-        for widget in (self.start, self.layouts, self.save, self.delete, self.list):
+        for widget in (self.start, self.layouts, self.save, self.delete, self.list, self.adding):
             widget.setEnabled(not guiding)
         self.show_layouts()
 
@@ -896,11 +1088,12 @@ class RemapDialog(QDialog):
         for sources in self.mapping.values():
             if source in sources:
                 sources.remove(source)
-        self.mapping[target] = [source]
+        kept = self.mapping.get(target, []) if self.adding.isChecked() else []
+        self.mapping[target] = [*kept, source]
         self.hub.save_mapping(self.profile, self.mapping)
         self.show_mapping()
         label = source_label(source, self.profile)
-        text = f"{label} is now “{TARGET_NAMES[target]}”."
+        text = f"{label} is now {'also ' if kept else ''}“{TARGET_NAMES[target]}”."
         if moved:
             text += f" It no longer does “{TARGET_NAMES[moved[0]]}”."
         self.hint.setText(text)
@@ -916,10 +1109,12 @@ class Hub(QMainWindow):
         super().__init__()
         self.setWindowTitle(NAME)
         space = QApplication.primaryScreen().availableGeometry()
-        self.resize(min(760, space.width()), min(500, space.height() - 40))
+        self.resize(min(1080, space.width()), min(560, space.height() - 40))
         self.config = load_config()
         self.state: dict | None = None
         self.cards: list[RouteCard] = []
+        self.spares: list[SpareCard] = []
+        self.restarting = False
         self.dialog: RemapDialog | None = None
         self.seen_pads: set[str] = set()
         self.buffer = b""
@@ -956,6 +1151,8 @@ class Hub(QMainWindow):
         self.settings = QWidget()
         panel = QVBoxLayout(self.settings)
         panel.setContentsMargins(14, 12, 14, 12)
+        self.update_row = UpdateRow(self)
+        panel.addWidget(self.update_row)
         panel.addWidget(self.auto)
         panel.addLayout(radio_row)
         panel.addWidget(self.share)
@@ -967,6 +1164,7 @@ class Hub(QMainWindow):
         self.switch_help = SwitchHelp()
         self.tabs.addTab(self.switch_help, "Connect to Switch")
         self.tabs.addTab(self.settings, "Settings")
+        self.tabs.addTab(about_page(), "About")
 
         body = QWidget()
         layout = QVBoxLayout(body)
@@ -995,10 +1193,8 @@ class Hub(QMainWindow):
             command = [os.path.abspath(sys.executable), "--helper"]
         else:
             command = [sys.executable or "/usr/bin/python3", "-B", str(HERE / "helper.py")]
-        # Use sudo where it needs no password, else ask with the desktop's own dialog.
-        quiet = subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
-        program = ["sudo", "-n"] if quiet else ["pkexec"]
-        self.helper.start(program[0], [*program[1:], *command])
+        program, *rest = [*as_root(), *command]
+        self.helper.start(program, rest)
         self.send("mappings", mappings=self.config.get("mappings", {}))
         self.send("mouse", speed=self.mouse_speed())
 
@@ -1073,6 +1269,7 @@ class Hub(QMainWindow):
             card = self.cards.pop()
             self.tabs.removeTab(self.tabs.indexOf(card))
             card.deleteLater()
+        self.show_spares(state)
         self.set_controls(True)
         if self.dialog:
             self.dialog.show_state(state)
@@ -1116,6 +1313,24 @@ class Hub(QMainWindow):
         self.message.setObjectName("error" if state["error"] else "")
         self.message.style().polish(self.message)
         self.message.setText(text)
+
+    def show_spares(self, state: dict) -> None:
+        """A tab for each connected controller that no radio is left for."""
+        waiting = [d for d in state["devices"] if d["kind"] == "pad" and not d["slots"]]
+        if not state["outputs"]:
+            waiting = []                # the message above says what is wrong
+        while len(self.spares) < len(waiting):
+            card = SpareCard(self)
+            self.tabs.insertTab(len(self.cards) + len(self.spares), card, dot("#d7263d"), "")
+            self.spares.append(card)
+        while len(self.spares) > len(waiting):
+            card = self.spares.pop()
+            self.tabs.removeTab(self.tabs.indexOf(card))
+            card.deleteLater()
+        for i, (card, device) in enumerate(zip(self.spares, waiting), len(self.cards) + 1):
+            card.show_state(device, state)
+            self.tabs.setTabText(self.tabs.indexOf(card),
+                                 f"{i}: {device['name']}".replace("&", "&&"))
 
     def show_tabs(self, state: dict) -> None:
         for i, card in enumerate(self.cards):
@@ -1189,7 +1404,9 @@ class Hub(QMainWindow):
 
     def layout_name(self, device: dict, mapping: dict) -> str | None:
         def plain(m):
-            return mouse_stick(m), {target: set(sources) for target, sources in m.items()
+            stick = mouse_stick(m) if is_keys(device["profile"]) else (
+                m.get("MOUSE_STICK") or ["none"])[0]
+            return stick, {target: set(sources) for target, sources in m.items()
                                     if sources and target != "MOUSE_STICK"}
         return next((name for name, layout in self.layouts(device).items()
                      if plain(layout) == plain(mapping)), None)
@@ -1259,6 +1476,11 @@ class Hub(QMainWindow):
         self.config["mappings"] = {k: v for k, v in mappings.items() if v}
         self.mappings_changed()
 
+    def restart(self) -> None:
+        """Close as usual, then start the version now on disk; see main()."""
+        self.restarting = True
+        self.close()
+
     def closeEvent(self, event) -> None:
         self.closing = True
         self.setEnabled(False)
@@ -1285,7 +1507,14 @@ def main(problem: str = "") -> int:
     tick.timeout.connect(lambda: None)
     tick.start()
     hub.show()
-    return app.exec()
+    code = app.exec()
+    if hub.restarting:
+        # Without this the new single file would look for the old one's unpacked parts.
+        os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        program = [str(PROGRAM)] if getattr(sys, "frozen", False) else [
+            sys.executable, "-B", str(HERE / "app.py")]
+        os.execv(program[0], program)
+    return code
 
 
 if __name__ == "__main__":

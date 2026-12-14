@@ -67,13 +67,15 @@ def all_radios(expected: set[str] = frozenset(), seconds: float = 10) -> list[di
 def radios() -> list[dict]:
     """Every Bluetooth radio, removable ones first, whatever their number today."""
     found = []
-    for path in Path("/sys/class/bluetooth").glob("hci*"):
+    for path in sorted(Path("/sys/class/bluetooth").glob("hci*")):
         if ":" in path.name:            # a connection, not a radio
             continue
         try:
             address = re.search(r"BD Address: (\S+)", run("hciconfig", path.name)).group(1)
         except (RuntimeError, AttributeError):
             continue
+        if address in {radio["address"] for radio in found}:
+            continue                    # cheap dongles can share one; see dongle.describe
         usb = (path / "device").resolve().parent
         dongle = usb_dongle.is_dongle(usb)
         label = "USB dongle" if dongle else "Built-in Bluetooth"
@@ -423,9 +425,9 @@ class Receiver(Adapter):
             return False
 
     def __init__(self, bluetooth: Bluetooth, name: str, shared: bool = False,
-                 playing=lambda: False):
+                 playing=lambda: False, in_game=lambda: False):
         super().__init__(bluetooth, name)
-        self.shared, self.playing = shared, playing
+        self.shared, self.playing, self.in_game = shared, playing, in_game
         self.found: dict[str, dict] = {}        # address -> name, status; for display
         self.searching = False
         self._search_until = 0.0
@@ -442,7 +444,8 @@ class Receiver(Adapter):
         """Find, pair and reconnect gamepads and mice until told to stop.
 
         Searching slows down gamepads already connected to this radio, so it
-        pauses once there is one, unless search() asks for more.
+        mostly pauses once there is one, unless search() asks for more. Until a game
+        starts it still looks for a few seconds now and then, for the next player's.
         """
         shared, self.bus = self.bus, connect()  # pairing blocks for many seconds
         try:
@@ -466,7 +469,10 @@ class Receiver(Adapter):
                         del self.found[address]
                 for path, device in devices:
                     self._handle(path, device, log)
-                self._discover(not connected and not self.playing() or time.monotonic() < self._search_until)
+                now = time.monotonic()
+                glance = not self.in_game() and now % 40 < 10
+                self._discover(not connected and not self.playing() or glance
+                               or now < self._search_until)
             except dbus.DBusException as exc:
                 log(f"wireless: {exc.get_dbus_message()}")
         try:

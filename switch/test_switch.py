@@ -95,7 +95,133 @@ class Finding(unittest.TestCase):
                              expected, device)
 
 
+class Update(unittest.TestCase):
+    def test_versions_agree(self):
+        from pathlib import Path
+        from version import VERSION
+        install = Path(__file__).parent.parent / "install.sh"
+        self.assertIn(f"version={VERSION}\n", install.read_text())
+
+    def test_newest(self):
+        import update
+
+        def release(version, *names, tag="controller-hub-v", **more):
+            return {"tag_name": tag + version, "assets": [
+                {"name": n, "digest": "sha256:ab", "browser_download_url": n} for n in names], **more}
+        deb = "kinsman-controller-hub_{}_all.deb".format
+        releases = [release("1.9.0", deb("1.9.0")),
+                    release("1.10.0", deb("1.10.0")),
+                    release("1.8.0", deb("1.8.0"), update.SINGLE_FILE),
+                    release("2.0.0", deb("2.0.0"), prerelease=True),
+                    release("9.0.0", "receiver.zip", tag="v")]
+        self.assertEqual(update.newest(releases, "package")["version"], "1.10.0")
+        self.assertEqual(update.newest(releases, "file")["version"], "1.8.0")
+        self.assertIsNone(update.newest([], "package"))
+
+    def test_download(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        import update
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, "new.deb")
+            source.write_bytes(b"new version" * 9999)
+            good = {"name": "new.deb", "url": source.as_uri(),
+                    "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+            out = Path(folder, "out")
+            out.mkdir()
+            path = update.download(good, out)
+            self.assertEqual(path.read_bytes(), source.read_bytes())
+            path.unlink()
+            with self.assertRaises(ValueError):
+                update.download({**good, "sha256": "0"}, out)
+            self.assertEqual(list(out.iterdir()), [], "nothing damaged is left behind")
+
+
 class Inputs(unittest.TestCase):
+    def test_touchpad(self):
+        from evdev import AbsInfo, ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import Gamepad, Inputs as Shared, is_touchpad
+        axis = lambda high: AbsInfo(0, 0, high, 0, 0, 0)
+
+        def device(path, keys, axes):
+            return NS(path=path, uniq="aa:bb", phys="", name="Wireless Controller",
+                      info=NS(vendor=0x054C, product=0x09CC, bustype=5),
+                      active_keys=lambda: [], grab=lambda: grabs.append(True),
+                      ungrab=lambda: grabs.append(False), close=lambda: None,
+                      capabilities=lambda: {e.EV_KEY: keys, e.EV_ABS: axes})
+        grabs = []
+        sticks = [(a, AbsInfo(128, 0, 255, 0, 0, 0)) for a in (e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY)]
+        pad = Gamepad(device("p", [e.BTN_SOUTH], sticks))
+        surface = [(e.ABS_X, axis(1919)), (e.ABS_Y, axis(941))]
+        self.assertTrue(is_touchpad(0x054C, {e.BTN_LEFT, e.BTN_TOUCH}, surface))
+        self.assertFalse(is_touchpad(0x1234, {e.BTN_LEFT, e.BTN_TOUCH}, surface), "a laptop's own")
+        pad.add_touch(device("t", [e.BTN_LEFT, e.BTN_TOUCH], surface))
+        pad.grab_touch(True)
+        pad.grab_touch(True)
+        self.assertEqual(grabs, [True])
+
+        def send(*events):
+            for kind, code, value in events:
+                pad.feed_touch(NS(type=kind, code=code, value=value))
+        send((e.EV_KEY, e.BTN_TOUCH, 1), (e.EV_ABS, e.ABS_X, 1500), (e.EV_KEY, e.BTN_LEFT, 1))
+        self.assertEqual(pad.sources(), {"touch:right"})
+        self.assertEqual(pad.state()[0], {"CAPTURE"})
+        send((e.EV_ABS, e.ABS_X, 100))
+        self.assertEqual(pad.sources(), {"touch:right"}, "held while sliding")
+        self.assertEqual(pad.state()[2], (0, 0), "sliding does nothing until chosen")
+        pad.mapping = {**pad.mapping, "MOUSE_STICK": ["right"], "A": ["touch:left", "key:304"]}
+        self.assertLess(pad.state()[2][0], -0.9)
+        send((e.EV_KEY, e.BTN_LEFT, 0), (e.EV_KEY, e.BTN_LEFT, 1))
+        self.assertIn("A", pad.state()[0], "one of several buttons for A")
+        shared = Shared(log=lambda text: None)
+        shared.pads["p"] = pad
+        self.assertTrue(shared.devices()[0]["touch"])
+        pad.drop_touch()
+        self.assertNotIn("touch:left", pad.available)
+        self.assertEqual(pad.sources(), set())
+
+    def test_cable_after_bluetooth(self):
+        import tempfile
+        from pathlib import Path
+        from hidp import Refused
+        with tempfile.TemporaryDirectory() as folder:
+            hid = Path(folder)
+            wireless, cable = (hid / "devices" / name for name in (
+                "0005:054C:09CC.0001", "0003:054C:09CC.0002"))
+            (wireless / "driver").mkdir(parents=True)
+            refused = Refused(hid)
+            self.assertEqual(refused.retry(), [])
+            cable.mkdir()
+            refused.retry()
+            asked = hid / "drivers_probe"
+            asked.unlink()
+            refused.retry()
+            self.assertFalse(asked.exists(), "nothing changed, so nothing is tried")
+            (wireless / "driver").rmdir()
+            wireless.rmdir()
+            refused.retry()
+            self.assertEqual(asked.read_text(), cable.name)
+
+    def test_more_pads_than_radios(self):
+        from types import SimpleNamespace as NS
+        from inputs import Inputs as Shared
+        shared = Shared(log=lambda text: None, slots=2)
+        for i in "abcd":
+            shared.pads[i] = NS(id=i, name=i)
+        slots = lambda: [sorted(shared.routes.get(i, ())) for i in "abcd"]
+        shared._place_new_pads()
+        self.assertEqual(slots(), [[0], [1], [], []])
+        shared.set_slots(4)                 # two more dongles
+        shared._place_new_pads()
+        self.assertEqual(slots(), [[0], [1], [2], [3]])
+        shared.set_slots(1)                 # radios vanish while Bluetooth restarts
+        shared._place_new_pads()
+        shared.set_slots(4)
+        shared._place_new_pads()
+        self.assertEqual(slots(), [[0], [1], [2], [3]], "all play again")
+
     def test_remapped_mouse(self):
         from evdev import ecodes as e
         from types import SimpleNamespace as NS
@@ -341,7 +467,7 @@ class Inputs(unittest.TestCase):
             def __init__(self, name):
                 self.id = self.name = name
 
-            def state(self):
+            def state(self, speed=1.0):
                 return {"A"}, (0.0, 0.0), (0.0, 0.0)
 
         def playing():

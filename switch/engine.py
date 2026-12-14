@@ -304,7 +304,8 @@ class Engine:
                              if s.adapter.address == receiver["address"]), None)
                 self.receiver = bluez.Receiver(
                     self.bluetooth, receiver["name"], twin is not None,
-                    lambda: twin is not None and twin.state in ("setup", "ready"))
+                    lambda: twin is not None and twin.state in ("setup", "ready"),
+                    lambda: any(s.state in ("setup", "ready") for s in self.servers))
                 self.receiver.open()
                 self.log(f"wireless gamepads connect to {receiver['label']} ({receiver['name']})")
             self.bluetooth.settle([s.adapter for s in self.servers]
