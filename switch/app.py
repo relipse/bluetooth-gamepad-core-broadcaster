@@ -17,12 +17,12 @@ import sys
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QProcess, Qt, QTimer
+from PyQt6.QtCore import QEvent, QProcess, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-    QSlider, QTabWidget, QVBoxLayout, QWidget,
+    QSlider, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 import dongle
@@ -64,7 +64,17 @@ TARGET_NAMES = {
     "RSTICK_LEFT": "Right stick left", "RSTICK_RIGHT": "Right stick right",
 }
 
+# The mouse buttons as Qt and as evdev know them.
+MOUSE_SOURCES = {
+    Qt.MouseButton.LeftButton: "key:272", Qt.MouseButton.RightButton: "key:273",
+    Qt.MouseButton.MiddleButton: "key:274", Qt.MouseButton.ExtraButton1: "key:275",
+    Qt.MouseButton.ExtraButton2: "key:276", Qt.MouseButton.ExtraButton3: "key:277",
+    Qt.MouseButton.ExtraButton4: "key:278", Qt.MouseButton.ExtraButton5: "key:279",
+}
+
 STYLE = """
+QLabel#catch { border: 2px dashed #b07a00; border-radius: 8px; background: #ffe9bd;
+               color: #4a3200; font-weight: 600; padding: 6px; }
 QLabel#title { font-size: 15pt; font-weight: 600; }
 QLabel#word { font-size: 11pt; }
 QLabel#error { color: #c0392b; }
@@ -600,13 +610,12 @@ class RemapDialog(QDialog):
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(grid_widget)
 
-        self.what = what = "key" if self.keys else "button"
+        self.what = what = "key or mouse button" if self.keys else "button"
         self.intro = (f"Click a button on the Pro Controller, then press the {what} that should "
                       "trigger it, or click it on the left. Guided setup asks for each in "
                       "turn.")
         if self.keys:
-            self.intro += (" Click mouse buttons in the picture. This applies to controller "
-                           f"{slot + 1} only.")
+            self.intro += f" This applies to controller {slot + 1} only."
         else:
             self.intro += " This applies to every controller of this model."
         self.hint = QLabel(self.intro, wordWrap=True)
@@ -651,7 +660,19 @@ class RemapDialog(QDialog):
         layout.addWidget(self.hint)
         layout.addLayout(pictures, 3)
         if self.keys:
-            layout.addLayout(self.mouse_row())
+            # In the same place, so that nothing moves under the mouse.
+            self.catch = QLabel("Press a key, or click here with any mouse button, "
+                                "or scroll here", objectName="catch")
+            self.catch.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            settings = QWidget()
+            settings.setLayout(self.mouse_row())
+            settings.layout().setContentsMargins(0, 0, 0, 0)
+            self.mouse_area = QStackedWidget()
+            self.mouse_area.addWidget(settings)
+            self.mouse_area.addWidget(self.catch)
+            self.mouse_area.setFixedHeight(48)
+            layout.addWidget(self.mouse_area)
+            QApplication.instance().installEventFilter(self)
         layout.addWidget(scroll, 2)
         layout.addLayout(row)
 
@@ -684,7 +705,7 @@ class RemapDialog(QDialog):
     def show_mapping(self) -> None:
         if self.keys:
             self.mouse.setCurrentIndex(self.mouse.findData(mouse_stick(self.mapping)))
-            self.mouse.setEnabled(not self.guide)
+            self.mouse_area.setCurrentIndex(1 if self.waiting else 0)
         for target, button in self.buttons.items():
             # A trigger is listed under several names; show each label once.
             labels = dict.fromkeys(source_label(s, self.profile)
@@ -766,7 +787,7 @@ class RemapDialog(QDialog):
         self.progress.setValue(len(self.steps) - len(self.guide) + 1)
         self.hint.setText(f"{note}<span style='font-size:15pt'>Press the {self.what} for "
                           f"<b>{TARGET_NAMES[self.waiting]}</b></span>, lit up on the right."
-                          + (" For a mouse button, click it in the picture."
+                          + (" For a mouse button, click in the yellow box."
                              if self.keys else ""))
         self.hub.send("learn", device=self.device["id"])
         self.show_mapping()
@@ -815,6 +836,27 @@ class RemapDialog(QDialog):
                           f"{' and '.join(f'“{d}”' for d in does) or 'nothing'}. To change it, "
                           "click a button on the Pro Controller first.")
 
+    def eventFilter(self, widget, event) -> bool:
+        """Take a mouse button or the wheel as the answer while waiting for one.
+
+        A left click counts only in the box, since it also presses "Skip" and the
+        like; so does the wheel, which scrolls the list. Other buttons do anywhere.
+        """
+        if (not self.waiting or not isinstance(widget, QWidget) or widget.window() is not self):
+            return False
+        source = None
+        if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            if widget is self.catch or event.button() != Qt.MouseButton.LeftButton:
+                source = MOUSE_SOURCES.get(event.button())
+        elif event.type() == QEvent.Type.Wheel and widget is self.catch:
+            turned = event.angleDelta().y() * (-1 if event.inverted() else 1)
+            source = turned and f"rel:8{'+' if turned > 0 else '-'}"
+        if not source:
+            return False
+        self.hub.send("learn", device=None)
+        self.learned(self.device["id"], source)
+        return True
+
     def exists(self, source: str) -> bool:
         available = self.device.get("sources")
         return available is None or source in available
@@ -822,7 +864,8 @@ class RemapDialog(QDialog):
     def listen(self, target: str) -> None:
         self.waiting = target
         self.hint.setText(f"Press what should be “{TARGET_NAMES[target]}”. "
-                          "Waits 8 seconds, then leaves it as it was.")
+                          + ("For a mouse button, click in the yellow box. " if self.keys else "")
+                          + "Waits 8 seconds, then leaves it as it was.")
         self.hub.send("learn", device=self.device["id"])
         self.timeout.start()
         self.show_mapping()
@@ -864,6 +907,7 @@ class RemapDialog(QDialog):
 
     def done(self, result: int) -> None:
         self.guide_cancel() if self.guide else self.cancel()
+        QApplication.instance().removeEventFilter(self)
         super().done(result)
 
 

@@ -74,7 +74,8 @@ Cross is A, Circle B, Square X and Triangle Y. Nintendo controllers already matc
 
 **Remap** has ready-made layouts, **Guided setup** (press each button as it lights
 up), and **Save layout as** to keep one per game. Clicking any button in the
-pictures changes just that one. Layouts are kept per controller model in
+pictures changes just that one. For keys, click in the yellow box to use a mouse
+button or the wheel: left click as A, say. Layouts are kept per controller model in
 `~/.config/kinsman-controller-hub.json`; *Settings > Save mappings* exports the
 mappings in use. The log is `~/.cache/kinsman-controller-hub.log`.
 

@@ -96,6 +96,33 @@ class Finding(unittest.TestCase):
 
 
 class Inputs(unittest.TestCase):
+    def test_remapped_mouse(self):
+        from evdev import ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import Desk, Inputs as Shared, KEYBOARD_MAPPING, MOUSE_NAMES
+        learned = []
+        shared = Shared(log=lambda text: None, on_learned=lambda *what: learned.append(what))
+        keyboard = shared.desks["k"] = Desk("k", "keyboard", "k")
+        mouse = shared.desks["m"] = Desk("m", "mouse", "m")
+        click = lambda code, desk: shared._key(NS(type=e.EV_KEY, code=code, value=1), desk)
+
+        shared.learn("keyboard")
+        shared._apply_capture()
+        click(e.BTN_LEFT, mouse)
+        self.assertEqual(learned, [], "a free mouse is the window's")
+        click(e.BTN_LEFT, keyboard)         # a touchpad built into it
+        self.assertEqual(learned, [("keyboard", f"key:{e.BTN_LEFT}")])
+
+        shared.set_mappings({"keyboard": KEYBOARD_MAPPING | {
+            "A": [f"key:{e.BTN_LEFT}"], "ZR": ["rel:8+"], "X": [f"key:{e.BTN_SIDE}"]}})
+        shared.want_capture = True
+        shared._apply_capture()
+        for code in (e.BTN_LEFT, e.BTN_SIDE):
+            click(code, mouse)
+        self.assertEqual(shared.state()[0], {"A", "X"})
+        shared._key(NS(type=e.EV_REL, code=e.REL_WHEEL, value=1), mouse)
+        self.assertEqual(shared.state()[0], {"A", "X", "ZR"})
+
     def test_extra_mouse(self):
         from evdev import ecodes as e
         from types import SimpleNamespace as NS

@@ -163,7 +163,8 @@ SONY_NAMES = {
 MOUSE_NAMES = {
     f"key:{e.BTN_LEFT}": "Left click", f"key:{e.BTN_RIGHT}": "Right click",
     f"key:{e.BTN_MIDDLE}": "Middle click", f"key:{e.BTN_SIDE}": "Mouse back",
-    f"key:{e.BTN_EXTRA}": "Mouse forward",
+    f"key:{e.BTN_EXTRA}": "Mouse forward", f"key:{e.BTN_FORWARD}": "Mouse button 6",
+    f"key:{e.BTN_BACK}": "Mouse button 7", f"key:{e.BTN_TASK}": "Mouse button 8",
     f"rel:{e.REL_WHEEL}+": "Wheel up", f"rel:{e.REL_WHEEL}-": "Wheel down",
 }
 MODELS = {
@@ -515,7 +516,8 @@ class Inputs:
     def learn(self, device: str | None) -> None:
         """Report the next control pressed on a device instead of sending it.
 
-        For keyboards and mice, any keyboard will do.
+        For keyboards and mice, any keyboard will do. Mouse buttons are left to the
+        window, which knows whether a click was meant for one of its own buttons.
         """
         with self.lock:
             self.learning = device
@@ -663,9 +665,9 @@ class Inputs:
                 each.clear()
             return
         if self._learning_key:
-            # A mouse click is meant for the window.
-            if (desk.grabbed and event.value and event.code not in RESERVED_KEYS
-                    and f"key:{event.code}" not in MOUSE_NAMES):
+            # A mouse is not taken now, so the window gets its clicks. One built into
+            # a keyboard is taken along with it, and can only be heard here.
+            if desk.grabbed and event.value and event.code not in RESERVED_KEYS:
                 self._learned(f"key:{event.code}")
             return
         (desk.held.add if event.value else desk.held.discard)(event.code)
