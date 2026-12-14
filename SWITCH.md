@@ -92,7 +92,10 @@ dongles. While the hub is on, Bluetooth audio on the laptop is paused.
 - Keyboard and mouse: virtual devices through the real input path, without a
   console.
 
-Not yet confirmed: a real Switch or Switch 2, real PS4/PS5/Xbox pads, and button
+- A real DualShock 4 in pairing mode was found, paired and broadcast by 1.2.1 with
+  nothing clicked.
+
+Not yet confirmed: a real Switch or Switch 2, real PS5/Xbox pads, and button
 input on the Mac.
 
 # Findings
