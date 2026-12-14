@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Controller Hub: play a Switch with the gamepads connected to this computer.
 
-    python3 switch/app.py
+    python3 switch/app.py [--broadcast]      # --broadcast starts every controller
 
 Runs as you. helper.py does the parts that need root.
 """
@@ -359,6 +359,7 @@ class Hub(QMainWindow):
         self.dialog: RemapDialog | None = None
         self.buffer = b""
         self.closing = False
+        self.start_all = "--broadcast" in sys.argv[1:]
 
         self.message = QLabel("Starting…", wordWrap=True)
         self.card_area = QVBoxLayout()
@@ -477,6 +478,10 @@ class Hub(QMainWindow):
             self.card_area.removeWidget(card)
             card.deleteLater()
         self.set_controls(True)
+        if self.start_all and state["outputs"]:
+            self.start_all = False
+            for slot in range(len(state["outputs"])):
+                self.send("broadcast", slot=slot, on=True)
         if self.dialog:
             self.dialog.show_state(state)
         for card, output in zip(self.cards, state["outputs"]):

@@ -1,46 +1,74 @@
-# Acting as a Switch Pro Controller
+# Controller Hub
+
+Connect controllers to a Linux laptop and rebroadcast them over Bluetooth as
+Switch Pro Controllers. Nothing is installed on the console.
 
 ```
-keyboard / gamepad -> Linux laptop -> USB Bluetooth dongle -> Switch or Switch 2
+PS4 / PS5 / Xbox / Nintendo / generic USB pad, or the keyboard
+    -> laptop -> Bluetooth radio -> Switch, Switch 2, Mac or PC
 ```
 
-## Use it
+## Install
 
-    sudo apt install python3-evdev python3-dbus python3-gi
-    sudo python3 switch/switch_controller.py
+Download `controller-hub_*_all.deb` from this repository's Releases, then:
 
-On the console open **Controllers > Change Grip/Order**. Wait for `READY`.
-Wired gamepads work immediately. For the keyboard press **F12** (or
-Ctrl+backslash) to send it to the console and again to get it back; the key list
-is printed at startup. Ctrl+C quits and restores normal Bluetooth.
+    sudo apt install ./controller-hub_*_all.deb
+    controller-hub                # or find Controller Hub in the menu
 
-- While it runs, the laptop's other Bluetooth devices (headphones, mice,
-  wireless gamepads) do not work, because BlueZ's plugins are off. Use a wired
-  gamepad.
-- **Up to 4 controllers at once, one per Bluetooth radio.** The dongle and the
-  built-in radio give two; each extra dongle adds one. They can go to the same
-  console or to different devices. `--controllers 1` limits it.
-- Gamepads are shared out in the order they are plugged in. With the keyboard
-  being sent, Ctrl+1 to Ctrl+4 chooses the controller it plays.
-- Computers work as well. A host that asks for nothing for 3 seconds gets plain
-  gamepad reports instead of the Switch protocol. A computer paired before
-  2026-12-14 14:52 should forget the controller and pair again, to pick up the
-  Nintendo device id.
-- `-v` shows what the console asks for. Start there if pairing fails.
+Or without installing: `sudo apt install python3-pyqt6 python3-evdev python3-dbus
+python3-gi`, then `python3 switch/app.py`.
 
-## How it was tested
+## Use
 
-- `python3 switch/test_switch.py`: protocol and input mapping, no hardware.
-- `switch/fake_console.py`: the built-in radio acts as the console and runs the
-  setup conversation with the dongle over the air. Passes as of 2026-12-14,
-  including gamepad input.
-- A MacBook Pro pairs with it, recognises it by its Nintendo device id and
-  completes the full Pro Controller setup. Button input there is not yet confirmed.
-- **Not yet confirmed on a real Switch or Switch 2.**
+1. Plug in a controller by USB, or press **Pair a wireless controller** and put it
+   in pairing mode (PS4: hold Share and PS until the light flashes fast).
+2. On the line *Broadcast [controller] to [device] as [Pro Controller]*, pick the
+   controller and press **Broadcast**.
+3. On the Switch open **Controllers > Change Grip/Order** and wait.
 
-Blueman switches all radios off a few seconds after the Bluetooth service
-restarts. The app turns the dongle back on, so it can take about 15 seconds to
-become steadily visible.
+Click any button in the pictures to remap it. Mappings are kept per controller
+model in `~/.config/controller-hub.json`; **Save mappings** exports them.
+
+Keyboard: F12 or Ctrl+backslash sends it to the controller and gets it back.
+Ctrl+1 to Ctrl+9 picks the controller. The default keys are in `inputs.py`.
+
+## How many controllers
+
+One per Bluetooth radio, with no limit in the program (a Switch accepts 8). A
+radio either broadcasts one controller or receives wireless gamepads. With a
+built-in radio and one dongle that means either:
+
+- wireless gamepads in, one controller out (the default), or
+- USB gamepads only, two controllers out: set *Wireless controllers connect
+  through* to *Nothing*.
+
+Four wireless gamepads to four controllers takes the built-in radio and four
+dongles. While the hub is on, Bluetooth audio on the laptop is paused.
+
+## Code
+
+| File | |
+|---|---|
+| `switch/app.py`, `padview.py` | window and controller pictures, run as you |
+| `switch/helper.py` | root process the window talks to, JSON over stdin/stdout |
+| `switch/engine.py` | the hub: one `Server` thread per broadcasting radio |
+| `switch/procon.py` | Pro Controller protocol. Another kind of device needs another of these |
+| `switch/bluez.py` | taking over Bluetooth, and giving it back |
+| `switch/inputs.py` | reading, routing and remapping gamepads and keyboard |
+| `switch/switch_controller.py` | command line version |
+| `switch/build_deb.sh` | builds the package |
+
+## How it was tested (2026-12-14)
+
+- `python3 switch/test_switch.py`: protocol, mapping and routing, no hardware.
+- `switch/fake_console.py`: a second radio plays the console over the air. Passes
+  with two controllers at once, driven by two simulated PS4 pads.
+- Linux's own Nintendo driver pairs with the emulated controller and accepts it,
+  which also proves one radio can receive gamepads while another broadcasts.
+- A MacBook Pro recognises it and completes the full Pro Controller setup.
+
+Not yet confirmed: a real Switch or Switch 2, real PS4/PS5/Xbox pads, and button
+input on the Mac.
 
 # Findings
 
