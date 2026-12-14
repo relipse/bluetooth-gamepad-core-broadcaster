@@ -19,8 +19,8 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QProcess, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtCore import QEvent, QProcess, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
@@ -32,7 +32,7 @@ import update
 from about import GAMES, TESTIMONY
 from inputs import (KEYBOARD, KEYBOARD_LAYOUTS, KEYBOARD_MAPPING, STICK_TARGETS, TOUCH, clean_mapping,
                     mouse_stick, source_label, swap_letters)
-from padview import PadView, family
+from padview import LIT, LIT_INK, PadView, family
 from procon import BUTTONS
 from version import VERSION
 
@@ -155,17 +155,51 @@ def restyle(widget: QWidget, name: str, value: str) -> None:
         widget.style().polish(widget)
 
 
-def dot(colour: str) -> QIcon:
-    """A status light for a tab."""
-    picture = QPixmap(24, 24)
+TAB_ICON = QSize(50, 18)
+TAB_NAMES = {"UP": "▲", "DOWN": "▼", "LEFT": "◀", "RIGHT": "▶", "PLUS": "+", "MINUS": "−",
+             "HOME": "⌂", "CAPTURE": "●"}
+
+
+def tab_label(pressed, left=(0, 0), right=(0, 0)) -> str:
+    """What a controller is pressing, short enough for its tab."""
+    names = [TAB_NAMES.get(name, name) for name in BUTTONS if name in pressed]
+    if names:
+        return names[0] + ("+" if len(names) > 1 else "")
+    for side, (x, y) in (("L", left), ("R", right)):
+        if max(abs(x), abs(y)) > 0.3:
+            return side + ("→" if x > 0 else "←") if abs(x) > abs(y) else (
+                side + ("↑" if y > 0 else "↓"))
+    return ""
+
+
+def dot(colour: str, pressed: str = "") -> QIcon:
+    """A status light for a tab, and beside it the button being pressed.
+
+    Always as wide, so that the tabs stay where they are.
+    """
+    picture = QPixmap(TAB_ICON * 2)
+    picture.setDevicePixelRatio(2)      # sharp on fine screens
     picture.fill(Qt.GlobalColor.transparent)
     painter = QPainter(picture)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(colour))
-    painter.drawEllipse(4, 4, 16, 16)
+    painter.drawEllipse(2, 3, 12, 12)
+    if pressed:
+        badge = QRectF(19, 1, 30, 16)
+        painter.setBrush(LIT)
+        painter.drawRoundedRect(badge, 5, 5)
+        font = QFont(QApplication.font())
+        font.setPixelSize(11)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(LIT_INK)
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, pressed)
     painter.end()
-    return QIcon(picture)
+    icon = QIcon()
+    for mode in (QIcon.Mode.Normal, QIcon.Mode.Disabled):
+        icon.addPixmap(picture, mode)
+    return icon
 
 
 class Steps(QWidget):
@@ -1133,6 +1167,7 @@ class Hub(QMainWindow):
 
         self.message = QLabel("Starting…", wordWrap=True)
         self.tabs = QTabWidget(documentMode=True)
+        self.tabs.setIconSize(TAB_ICON)
         self.receive = QComboBox()
         self.receive.activated.connect(
             lambda: self.send("receive", radio=self.receive.currentData()))
@@ -1333,7 +1368,7 @@ class Hub(QMainWindow):
         waiting += state.get("dead", [])
         while len(self.spares) < len(waiting):
             card = SpareCard(self)
-            self.tabs.insertTab(len(self.cards) + len(self.spares), card, dot("#d7263d"), "")
+            self.tabs.insertTab(len(self.cards) + len(self.spares), card, "")
             self.spares.append(card)
         while len(self.spares) > len(waiting):
             card = self.spares.pop()
@@ -1341,17 +1376,26 @@ class Hub(QMainWindow):
             card.deleteLater()
         for i, (card, device) in enumerate(zip(self.spares, waiting), len(self.cards) + 1):
             card.show_state(device, state)
+            held = set(device.get("held", ()))
+            self.light_tab(card, "#d7263d", tab_label(
+                {target for target, sources in device.get("mapping", {}).items()
+                 if not held.isdisjoint(sources)}, *device.get("sticks", ())))
             self.tabs.setTabText(self.tabs.indexOf(card),
                                  f"{i}: {device['name']}".replace("&", "&&"))
 
+    def light_tab(self, card: QWidget, colour: str, pressed: str) -> None:
+        if card.property("light") != [colour, pressed]:
+            self.tabs.setTabIcon(self.tabs.indexOf(card), dot(colour, pressed))
+            card.setProperty("light", [colour, pressed])
+
     def show_tabs(self, state: dict) -> None:
-        for i, card in enumerate(self.cards):
+        for i, (card, output) in enumerate(zip(self.cards, state["outputs"])):
             # "&" would underline the next letter.
             title = card.title.replace("&", "&&")
-            if (title, card.light) != (self.tabs.tabText(i), card.property("light")):
+            if title != self.tabs.tabText(i):
                 self.tabs.setTabText(i, title)
-                self.tabs.setTabIcon(i, dot(card.light))
-                card.setProperty("light", card.light)
+            self.light_tab(card, card.light, tab_label(
+                output["pressed"], output["left"], output["right"]))
         self.tabs.setTabVisible(self.tabs.indexOf(self.finder), state["receive"] is not None)
         # Having found a controller, show it.
         pads = {d["id"]: d["slots"] for d in state["devices"] if d["kind"] == "pad"}
