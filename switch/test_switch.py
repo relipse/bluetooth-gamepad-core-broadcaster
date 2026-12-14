@@ -36,6 +36,7 @@ class Protocol(unittest.TestCase):
         self.pad.handle(command(0x30, b"\x03"))
         self.assertTrue(self.pad.ready)
         self.assertEqual(self.pad.player, 2)
+        self.assertEqual(self.pad.handle(command(0x41, b"\3\0\1\1"))[14:16], b"\x80\x41")
         self.assertIsNone(self.pad.handle(command(0x99)))
         self.assertIsNone(self.pad.handle(b"\xa2\x10\0"))
 

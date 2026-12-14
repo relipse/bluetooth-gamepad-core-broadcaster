@@ -34,8 +34,8 @@ is printed at startup. Ctrl+C quits and restores normal Bluetooth.
 - `switch/fake_console.py`: the built-in radio acts as the console and runs the
   setup conversation with the dongle over the air. Passes as of 2026-12-14,
   including gamepad input.
-- A MacBook Pro paired with it and opened both channels, but that was before
-  computer mode existed, so input on a Mac is not yet confirmed.
+- A MacBook Pro pairs with it, recognises it by its Nintendo device id and
+  completes the full Pro Controller setup. Button input there is not yet confirmed.
 - **Not yet confirmed on a real Switch or Switch 2.**
 
 Blueman switches all radios off a few seconds after the Bluetooth service
