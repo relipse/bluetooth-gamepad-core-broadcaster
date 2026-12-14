@@ -407,7 +407,7 @@ class RouteCard(QFrame):
         if output["state"] == "ready" and current is None:
             text += " Choose a controller to play with."
         elif self.on and self.keys and not state["captured"]:
-            text += " Press F12 to play with the keyboard and mouse, F12 again to get them back."
+            text += " Press F12 to play with the keyboard and mouse, F12 or Esc Esc Esc to get them back."
         self.status.setText(text)
         device = self.hub.device(current, self.slot)
         show_device(self.source_view, device)
@@ -418,7 +418,7 @@ class RouteCard(QFrame):
         self.play.setVisible((chosen is None or self.keys)
                              and any(d["kind"] == "keys" for d in state["devices"]))
         self.play.setEnabled(not state["busy"] and not playing_keys)
-        self.play.setText("F12 gives them back" if playing_keys
+        self.play.setText("F12 or Esc Esc Esc gives them back" if playing_keys
                           else "Play with keyboard and mouse")
         self.output_view.show_input(output["pressed"], output["left"], output["right"])
         self.output_view.setEnabled(device is not None)
@@ -954,8 +954,8 @@ class Hub(QMainWindow):
             text = ("The only radio is set to receive wireless controllers. Choose “Nothing” "
                     "in Settings, or plug in a USB Bluetooth dongle.")
         elif state["captured"]:
-            text = ("Playing with the keyboard and mouse. F11 switches layout, F12 gives them "
-                    "back.")
+            text = ("Playing with the keyboard and mouse. F12 or Esc Esc Esc gives them "
+                    "back. F11 switches layout.")
         elif state["hub"]:
             text = "The hub is on. Bluetooth audio on this computer is paused until you close it."
         else:

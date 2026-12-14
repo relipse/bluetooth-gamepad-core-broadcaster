@@ -23,18 +23,30 @@ import signal
 import sys
 import threading
 import time
+import traceback
 
 import bluez
 from engine import Engine
 from inputs import Inputs
 
-_write_lock = threading.Lock()
+_events: queue.Queue = queue.Queue(1000)
 
 
 def emit(event: str, **data) -> None:
-    with _write_lock:
-        sys.stdout.write(json.dumps({"event": event, **data}) + "\n")
-        sys.stdout.flush()
+    """Never waits, so a window that hangs cannot hold up the keyboard."""
+    try:
+        _events.put_nowait(json.dumps({"event": event, **data}) + "\n")
+    except queue.Full:
+        pass
+
+
+def write_events() -> None:
+    try:
+        while (line := _events.get()) is not None:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+    except OSError:
+        pass                            # the window is gone; stdin closing ends us
 
 
 def log(text: str) -> None:
@@ -208,6 +220,17 @@ class Helper:
                 log(f"ignored a bad command: {exc}")
         self.closing = True
 
+    def read_inputs(self) -> None:
+        """On a thread of its own: while this waits, nobody can type."""
+        while not self.closing:
+            try:
+                self.inputs.poll(0.02)
+                self.inputs.quit = False        # Ctrl+C means nothing to a window
+            except Exception:
+                self.inputs.reset()
+                log("gave the keyboard and mouse back after an error\n" + traceback.format_exc())
+                time.sleep(0.5)
+
     def state(self) -> dict:
         servers = list(self.engine.servers) if self.hub else []
         receiver = self.engine.receiver if self.hub else None
@@ -233,12 +256,15 @@ class Helper:
     def run(self) -> None:
         worker = threading.Thread(target=self.work, daemon=True)
         worker.start()
+        writer = threading.Thread(target=write_events, daemon=True)
+        writer.start()
+        reader = threading.Thread(target=self.read_inputs, daemon=True)
+        reader.start()
         threading.Thread(target=self.read_commands, daemon=True).start()
         shown, next_state = None, 0.0
         try:
             while not self.closing:
-                self.inputs.poll(0.02)
-                self.inputs.quit = False        # Ctrl+C means nothing to a window
+                time.sleep(0.02)
                 now = time.monotonic()
                 if not self.busy and now >= self.next_radio_check:
                     self.next_radio_check = now + 3
@@ -250,14 +276,21 @@ class Helper:
                     if state != shown:
                         shown = state
                         emit("state", **state)
-        except (KeyboardInterrupt, BrokenPipeError):
+        except KeyboardInterrupt:
             pass
         finally:
+            self.closing = True
+            reader.join(2)
             self.inputs.close()
             self.engine.stopping.set()
             self.jobs.put(("", None))
             worker.join(40)
             self.engine.stop()
+            try:
+                _events.put_nowait(None)
+                writer.join(2)
+            except queue.Full:
+                pass
 
 
 if __name__ == "__main__":

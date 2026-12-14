@@ -168,6 +168,63 @@ class Inputs(unittest.TestCase):
             key(code, value)
         self.assertEqual([shared.state(i)[0] for i in (0, 1)], [set(), {"A"}])
 
+    def test_escape(self):
+        from evdev import ecodes as e
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        import inputs
+        shared = inputs.Inputs(log=lambda text: None)
+
+        class Node:
+            def __init__(self, broken=False):
+                self.broken, self.mine = broken, False
+
+            def active_keys(self):
+                return [e.KEY_W] if self.mine else []    # seems stuck once taken
+
+            def grab(self):
+                self.mine = True
+
+            def ungrab(self):
+                if self.broken:
+                    raise OSError("unplugged")
+                self.mine = False
+
+        desk = shared.desks["k"] = inputs.Desk("k", "keyboard", "Keyboard")
+        mouse = shared.desks["m"] = inputs.Desk("m", "mouse", "Mouse")
+        desk.nodes = {"a": Node(broken=True), "b": Node()}
+        mouse.nodes = {"c": Node()}
+
+        with mock.patch.object(inputs.time, "monotonic") as clock:
+            def press(code, at):
+                clock.return_value = at
+                for value in (1, 0):
+                    shared._key(NS(type=e.EV_KEY, code=code, value=value), desk)
+                shared._apply_capture()
+
+            def capture():
+                shared.want_capture = True
+                shared._apply_capture()
+                self.assertTrue(shared.captured and desk.grabbed and mouse.grabbed)
+
+            clock.return_value = 10.0
+            capture()
+            for at in (10.0, 11.0, 12.0):
+                press(e.KEY_ESC, at)
+            self.assertTrue(shared.captured, "too slow to be on purpose")
+            press(e.KEY_ESC, 12.2)
+            self.assertFalse(shared.captured or desk.grabbed or mouse.grabbed)
+            self.assertFalse(desk.nodes["b"].mine or mouse.nodes["c"].mine,
+                             "a broken part does not keep the rest")
+
+            desk.nodes["a"].mine = False
+            capture()
+            press(e.KEY_F12, 20.0)
+            self.assertTrue(desk.grabbed, "waits a moment for held keys")
+            clock.return_value = 20.6
+            shared._apply_capture()
+            self.assertFalse(shared.captured or desk.grabbed, "but not for ever")
+
     def test_several_keyboards(self):
         from evdev import ecodes as e
         from types import SimpleNamespace as NS

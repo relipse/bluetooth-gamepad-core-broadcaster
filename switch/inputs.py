@@ -1,8 +1,9 @@
 """Read this laptop's keyboards, mice and gamepads through evdev, and remap them.
 
 Gamepads are always live. Keyboards and mice are only sent to the console while
-captured (F12). Capturing takes the ones that play a controller away from the
-desktop, so that steering does not also type into whatever window is focused.
+captured (F12). Esc three times always gives them back. Capturing takes the ones
+that play a controller away from the desktop, so that steering does not also type
+into whatever window is focused.
 
 Each can be routed to a controller of its own. Those that are not go together
 under the id "keyboard".
@@ -31,6 +32,8 @@ from procon import BUTTONS
 KEYBOARD = "keyboard"
 TOGGLE_KEY = e.KEY_F12
 LAYOUT_KEY = e.KEY_F11
+ESCAPE_TIMES, ESCAPE_WITHIN = 3, 1.5    # presses of Esc, and seconds, to get the keys back
+RELEASE_LIMIT = 0.5                     # seconds a held key may delay giving them back
 CTRL = {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL}
 SLOT_KEYS = {e.KEY_1 + i: i for i in range(9)}
 RESERVED_KEYS = CTRL | {TOGGLE_KEY, LAYOUT_KEY}
@@ -119,6 +122,7 @@ MOUSE_STICKS = ("right", "left", "none")
 
 KEY_HELP = """\
   F12 or Ctrl+\\  start / stop sending keyboard and mouse (Ctrl+C quits either way)
+  Esc Esc Esc    always gives the keyboard and mouse back
   Ctrl+1 ... 9   choose which controller the keyboard plays
   W A S D        left stick          arrow keys   right stick, as does the mouse
   L  K  I  J     A  B  X  Y          Space        B
@@ -260,6 +264,7 @@ class Desk:
         self.id, self.kind, self.name = device_id, kind, name
         self.nodes: dict[str, evdev.InputDevice] = {}
         self.grabbed = False            # taken away from the desktop
+        self.release_by: float | None = None    # when to stop waiting for held keys
         self.held: set[int] = set()
         self.wheel: dict[str, float] = {}   # notch -> when its short press ends
         self.mouse = Mouse()
@@ -274,17 +279,30 @@ class Desk:
 
     def grab(self, want: bool) -> bool:
         # Grabbing while a key is down would hide its release from the desktop,
-        # which would then repeat that key forever. The reverse is also true.
-        try:
-            if any(node.active_keys() for node in self.nodes.values()):
-                return False
-            for node in self.nodes.values():
+        # which would then repeat that key forever. The reverse is milder, so a key
+        # that seems stuck must not keep the keyboard from its owner.
+        now = time.monotonic()
+        if not want and self.release_by is None:
+            self.release_by = now + RELEASE_LIMIT
+        if (want or now < self.release_by) and self._keys_down():
+            return False
+        for node in self.nodes.values():
+            try:
                 node.grab() if want else node.ungrab()
-        except OSError:
-            pass                        # unplugged; _read() drops it
-        self.grabbed = want
+            except OSError:
+                pass                    # unplugged, or not ours; still do the others
+        self.grabbed, self.release_by = want, None
         self.clear()
         return True
+
+    def _keys_down(self) -> bool:
+        for node in self.nodes.values():
+            try:
+                if node.active_keys():
+                    return True
+            except OSError:
+                pass                    # unplugged; _read() drops it
+        return False
 
     def clear(self) -> None:
         self.held.clear()
@@ -416,6 +434,7 @@ class Inputs:
         self.captured = False           # keyboards and mice are going to controllers
         self.learning: str | None = None
         self._before_learning: set[str] = set()
+        self._escapes: deque[float] = deque(maxlen=ESCAPE_TIMES)
         self.quit = False
         self._ignored: set[str] = set()
         self._next_scan = 0.0
@@ -576,7 +595,9 @@ class Inputs:
             # While a key is being learned the mouse stays free, to press "Skip".
             want = bool(self.want_capture and self.playing(desk)
                         or self._learning_key and desk.kind == "keyboard")
-            if want != desk.grabbed and not desk.grab(want):
+            if want == desk.grabbed:
+                desk.release_by = None
+            elif not desk.grab(want):
                 waiting = True
         if waiting:
             return
@@ -588,7 +609,8 @@ class Inputs:
             if self.captured:
                 slots = set().union(*map(self.playing, self.desks.values()))
                 self.log("keyboard and mouse -> CONTROLLER "
-                         f"{' and '.join(str(s + 1) for s in sorted(slots))} (F12 to release)")
+                         f"{' and '.join(str(s + 1) for s in sorted(slots))} "
+                         "(F12 or Esc Esc Esc to release)")
             else:
                 self.log("keyboard and mouse -> desktop (F12 to send them to the console)")
 
@@ -598,10 +620,25 @@ class Inputs:
             desk.clear()
         self.on_learned(device, source)
 
+    def _escaped(self) -> bool:
+        """Count a press of Esc. True if it completes the way out."""
+        now = time.monotonic()
+        self._escapes.append(now)
+        if len(self._escapes) < ESCAPE_TIMES or now - self._escapes[0] > ESCAPE_WITHIN:
+            return False
+        self._escapes.clear()
+        return True
+
     def _key(self, event, desk: Desk) -> None:
         if event.type == e.EV_REL and self.captured:
             desk.moved(event)
         if event.type != e.EV_KEY or event.value == 2:
+            return
+        if event.code == e.KEY_ESC and event.value and desk.grabbed and self._escaped():
+            self.want_capture = False
+            for each in self.desks.values():
+                each.release_by = 0.0   # at once, whatever else is held
+                each.clear()
             return
         if self._learning_key:
             # A mouse click is meant for the window.
@@ -696,6 +733,16 @@ class Inputs:
                 left = pad_left if pad_left != (0.0, 0.0) else left
                 right = pad_right if pad_right != (0.0, 0.0) else right
             return pressed, left, right
+
+    def reset(self) -> None:
+        """Let go of everything after an error. The next poll() finds it again."""
+        with self.lock:
+            self.close()
+            self.desks.clear()
+            self.pads.clear()
+            self.want_capture = self.captured = False
+            self.learning = None
+            self._next_scan = 0.0
 
     def close(self) -> None:
         nodes = [node for desk in self.desks.values() for node in desk.nodes.values()]

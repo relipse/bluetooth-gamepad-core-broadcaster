@@ -46,7 +46,8 @@ mappings in use. The log is `~/.cache/kinsman-controller-hub.log`.
 ### Keyboard and mouse
 
 Press **Play with keyboard and mouse**, or F12. Both then belong to the Switch
-until F12 is pressed again (Ctrl+backslash also works). Moving the mouse moves the
+until F12 is pressed again (Ctrl+backslash also works). **Pressing Esc three times
+quickly always gives them back**, even if another key seems stuck. Moving the mouse moves the
 right stick; **Remap** sets its speed, or the left stick, or nothing.
 
 F11 or Ctrl+Tab switches layout while playing: Automatic, Shooter, Racing,
