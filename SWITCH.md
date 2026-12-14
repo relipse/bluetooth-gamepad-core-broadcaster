@@ -35,9 +35,22 @@ Afterwards it is in the menu, or run `kinsman-controller-hub`.
 1. Start it. It looks for controllers straight away.
 2. Put yours in pairing mode (PS4: hold Share and PS until the light flashes
    fast), or plug it in by USB. It is paired and broadcast by itself.
-3. Connect from the other device. On a Switch open **Controllers > Change
-   Grip/Order** and wait; on a Mac or PC connect to *Pro Controller* in its
-   Bluetooth settings.
+3. Connect from the other device. For a Switch, see below; on a Mac or PC connect to
+   *Pro Controller* in its Bluetooth settings.
+
+### Connect to a Switch
+
+1. On the Switch, open **System Settings > Controllers & Accessories > Change
+   Grip/Order**. (On the first Switch: **Controllers** on the Home screen.)
+
+   ![System Settings with Change Grip/Order selected](switch/switch-menu.jpg)
+
+2. Wait on this screen. Your controller appears in a box. If it does not, press L and
+   R together.
+
+   ![The Change Grip/Order screen with one controller connected](switch/switch-grip.jpg)
+
+3. Press A to finish: Cross on PlayStation, A on Xbox.
 
 Each controller has its own tab, whose light is green once something is connected.
 **Name** labels a controller, and it keeps the name whenever it reconnects.

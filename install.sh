@@ -4,7 +4,7 @@
 #
 # Set HUB_URL to fetch the package from somewhere other than GitHub.
 set -eu
-version=1.5.0
+version=1.5.1
 repo=relipse/bluetooth-gamepad-core-broadcaster
 tag=controller-hub-v$version
 deb=kinsman-controller-hub_${version}_all.deb

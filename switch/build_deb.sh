@@ -14,7 +14,8 @@ install -d "$app" "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" 
 for file in app bluez dongle engine helper hidp inputs padview procon switch_controller; do
     install -m 644 "$here/$file.py" "$app/"
 done
-install -m 644 "$here/sdp.xml" "$here/icon.svg" "$here/dongle.png" "$app/"
+install -m 644 "$here/sdp.xml" "$here/icon.svg" "$here/dongle.png" \
+    "$here/switch-menu.jpg" "$here/switch-grip.jpg" "$app/"
 install -m 644 "$here/LICENSE-NXBT" "$here/../SWITCH.md" "$root/usr/share/doc/kinsman-controller-hub/"
 install -m 644 "$here/icon.svg" "$root/usr/share/icons/hicolor/scalable/apps/kinsman-controller-hub.svg"
 install -m 644 "$here/kinsman-controller-hub.desktop" "$root/usr/share/applications/"

@@ -46,7 +46,8 @@ HOSTS = {
             "Switch: open Controllers → Change Grip/Order. Mac, PC or other: connect to "
             "“Pro Controller” in its Bluetooth settings."),
     "switch": ("Nintendo Switch / Switch 2",
-               "On the Switch, open Controllers → Change Grip/Order and wait."),
+               "On the Switch, open System Settings → Controllers & Accessories → "
+               "Change Grip/Order, and stay on that screen."),
     "computer": ("Computer (Mac or PC)",
                  "In the computer's Bluetooth settings, connect to “Pro Controller”."),
 }
@@ -290,6 +291,53 @@ class DongleBar(QWidget):
                 height, Qt.TransformationMode.SmoothTransformation))
 
 
+class Photo(QWidget):
+    """A picture that shrinks with the window and keeps its shape."""
+
+    def __init__(self, name: str):
+        super().__init__()
+        self.picture = QPixmap(str(HERE / name))
+        self.setMinimumSize(150, 90)
+
+    def paintEvent(self, event) -> None:
+        ratio = self.devicePixelRatioF()
+        fitted = self.picture.scaled(self.size() * ratio, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+        fitted.setDevicePixelRatio(ratio)
+        width = fitted.width() / ratio
+        QPainter(self).drawPixmap(int((self.width() - width) / 2), 0, fitted)
+
+
+class SwitchHelp(QFrame):
+    """How to connect to a Switch, each step with what the Switch shows then."""
+
+    STEPS = (
+        ("<b>1. Open Change Grip/Order.</b><br>On the Switch, go to System Settings, then "
+         "Controllers &amp; Accessories, then Change Grip/Order.", "switch-menu.jpg"),
+        ("<b>2. Wait on this screen.</b><br>Your controller appears in a box. If it does not, "
+         "press L and R together (L1 and R1 on PlayStation, LB and RB on Xbox).",
+         "switch-grip.jpg"),
+    )
+
+    def __init__(self):
+        super().__init__()
+        grid = QGridLayout(self)
+        grid.setContentsMargins(14, 12, 14, 12)
+        grid.setHorizontalSpacing(16)
+        for column, (text, picture) in enumerate(self.STEPS):
+            label = QLabel(text, wordWrap=True)
+            label.setAlignment(Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(label, 0, column)
+            grid.addWidget(Photo(picture), 1, column)
+            grid.setColumnStretch(column, 1)
+        last = QLabel("<b>3. Press A to finish.</b> In Nintendo Switch Mode that is ✕ on "
+                      "PlayStation and A on Xbox.<br><br>On the first Switch the menu looks a "
+                      "little different: choose Controllers on the Home screen, then Change "
+                      "Grip/Order.", wordWrap=True)
+        grid.addWidget(last, 2, 0, 1, 2)
+        grid.setRowStretch(1, 1)
+
+
 class RouteCard(QFrame):
     """One controller: Broadcast [gamepad] to [any device] as [Pro Controller]."""
 
@@ -319,6 +367,7 @@ class RouteCard(QFrame):
         self.play = QPushButton("Play with keyboard and mouse")
         self.play.clicked.connect(self.play_clicked)
         self.status = QLabel(wordWrap=True)
+        self.status.linkActivated.connect(lambda _: hub.tabs.setCurrentWidget(hub.switch_help))
         self.source_view = PadView("", clickable=True)
         self.source_view.setToolTip("Click to remap")
         self.output_view = PadView("pro", clickable=True)
@@ -438,6 +487,8 @@ class RouteCard(QFrame):
             "setup": f"Connecting to {host}…",
             "ready": f"Connected to {host}.",
         }.get(output["state"], output["state"])
+        if output["state"] == "waiting" and self.target != "computer":
+            text = f"{html.escape(text)} <a href='help'>Show me how</a>"
         if output["state"] == "ready" and current is None:
             text += " Choose a controller to play with."
         elif self.on and self.keys and not state["captured"]:
@@ -853,6 +904,8 @@ class Hub(QMainWindow):
         panel.addWidget(QLabel("What has happened so far:"))
         panel.addWidget(self.log, 1)
         self.tabs.addTab(self.finder, "Find controllers")
+        self.switch_help = SwitchHelp()
+        self.tabs.addTab(self.switch_help, "Connect to Switch")
         self.tabs.addTab(self.settings, "Settings")
 
         body = QWidget()
