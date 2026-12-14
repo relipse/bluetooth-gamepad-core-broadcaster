@@ -194,6 +194,7 @@ class PadView(QWidget):
         self.sticks = ((0.0, 0.0), (0.0, 0.0))
         self.hovered: Part | None = None
         self.kind = ""
+        self.parts: list[Part] = []
         self.set_kind(kind)
         self.setMouseTracking(clickable)
         self.setMinimumSize(220, 140)

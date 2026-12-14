@@ -25,7 +25,10 @@ DONGLES = {("0a5c", "21e8")}            # Kinivo BTD-400
 # In /run, so that even a crash cannot outlive a reboot.
 # Computers choose their driver by this id: Nintendo, Pro Controller.
 CONFIG = Path("/run/btgc-bluetooth.conf")
-CONFIG_TEXT = "[General]\nDeviceID = bluetooth:057E:2009:0001\n"
+# A console or gamepad that forgot us pairs again as if new. BlueZ refuses that
+# by default when it still has the old key.
+CONFIG_TEXT = ("[General]\nDeviceID = bluetooth:057E:2009:0001\n"
+               "JustWorksRepairing = always\n")
 OVERRIDE = Path("/run/systemd/system/bluetooth.service.d/btgc-switch.conf")
 
 
@@ -34,6 +37,30 @@ def run(*args: str) -> str:
     if result.returncode:
         raise RuntimeError(f"{' '.join(args)}: {(result.stderr or result.stdout).strip()}")
     return result.stdout
+
+
+def unblocked() -> bool:
+    return "Soft blocked: yes" not in run("rfkill", "list", "bluetooth")
+
+
+def all_radios(expected: set[str] = frozenset(), seconds: float = 10) -> list[dict]:
+    """Switch Bluetooth on and list the radios once they have all appeared.
+
+    A built-in radio vanishes while switched off and takes seconds to return.
+    """
+    found, settled = [], 0
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not unblocked():
+            subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
+            settled = 0
+        latest = radios()
+        settled = settled + 1 if latest == found else 0
+        found = latest
+        if settled >= (1 if expected else 3) and expected <= {r["address"] for r in found}:
+            break
+        time.sleep(0.5)
+    return found
 
 
 def radios() -> list[dict]:
@@ -165,6 +192,24 @@ class Bluetooth:
             })
         return sockets
 
+    def settle(self, adapters: list["Adapter"], stopping) -> None:
+        """Wait until the radios stay on.
+
+        A second after the service starts, Blueman checks whether every radio is
+        on, and if one is still warming up it switches them all off, which takes
+        a few seconds more. A gamepad pairing at that moment is lost.
+        """
+        blueman = subprocess.run(["pgrep", "-f", "blueman-applet"], capture_output=True)
+        calm = 7 if blueman.returncode == 0 else 1
+        deadline = time.monotonic() + 30
+        steady_since = time.monotonic()
+        while time.monotonic() < min(deadline, steady_since + calm):
+            # A list, not a generator: every radio needs switching on.
+            if not all([adapter.power_on() for adapter in adapters]):
+                steady_since = time.monotonic()
+            if stopping.wait(0.25):
+                return
+
     def claim_agent(self) -> None:
         self._agents.RequestDefaultAgent(AGENT_PATH)
 
@@ -182,6 +227,11 @@ class Bluetooth:
         OVERRIDE.unlink(missing_ok=True)
         CONFIG.unlink(missing_ok=True)
         _restart_bluetooth()
+        # Blueman answers this restart by switching Bluetooth off some seconds
+        # later, after we have exited. Undo that.
+        subprocess.run(["systemd-run", "--quiet", "--collect", "sh", "-c",
+                        "for i in 1 2 3 4 5 6 7; do rfkill unblock bluetooth; sleep 3; done"],
+                       capture_output=True)
 
 
 class Adapter:
@@ -221,6 +271,19 @@ class Adapter:
         if isinstance(value, bool):
             value = dbus.Boolean(value)
         self._props(self.path).Set("org.bluez.Adapter1", name, value)
+
+    def power_on(self) -> bool:
+        """Whether it was on already; if not, start switching it on."""
+        with self.bluetooth.lock:
+            try:
+                self._relocate()
+                if self._get("Powered"):
+                    return True
+                subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
+                self._set("Powered", True)
+            except dbus.DBusException:
+                subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
+            return False
 
     def advertise(self) -> None:
         self._advertising = True
@@ -305,6 +368,13 @@ class Adapter:
             pass
 
 
+def is_gamepad(device: dict) -> bool:
+    """Whether a BlueZ device is a joystick or gamepad, going by its class."""
+    device_class = int(device.get("Class", 0))
+    return ((device_class >> 8) & 0x1F == 5 and (device_class >> 2) & 0xF in (1, 2)
+            or device.get("Icon") == "input-gaming" or device.get("Appearance") == 0x03C4)
+
+
 class Receiver(Adapter):
     """A radio that wireless gamepads connect to, as on any computer."""
 
@@ -324,56 +394,131 @@ class Receiver(Adapter):
             subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
             return False
 
-    def _gamepads(self, ignore: set[str]):
+    def __init__(self, bluetooth: Bluetooth, name: str):
+        super().__init__(bluetooth, name)
+        self.found: dict[str, dict] = {}        # address -> name, status; for display
+        self.searching = False
+        self._search_until = 0.0
+        self._attempts: dict[str, int] = {}
+        self._last_connected: dict[str, float] = {}
+
+    def search(self, seconds: float = 60) -> None:
+        """Look for more, even though a gamepad is already connected."""
+        self._attempts.clear()
+        self._search_until = time.monotonic() + seconds
+
+    def run(self, ignore: set[str], log, stopping) -> None:
+        """Find, pair and reconnect gamepads until told to stop.
+
+        Searching slows down gamepads already connected to this radio, so it
+        pauses once there is one, unless search() asks for more.
+        """
+        shared, self.bus = self.bus, connect()  # pairing blocks for many seconds
+        try:
+            self._run(ignore, log, stopping)
+        finally:
+            own, self.bus = self.bus, shared
+            own.close()
+
+    def _run(self, ignore: set[str], log, stopping) -> None:
+        while not stopping.wait(1):
+            if not self.keep_visible():
+                self.searching = False
+                continue
+            try:
+                devices = self._gamepads(ignore)
+                connected = [d for _, d in devices if d.get("Connected") and d.get("Bonded")]
+                for address in self.found.keys() - {str(d["Address"]) for _, d in devices}:
+                    if self.found[address]["status"] != "failed":
+                        del self.found[address]
+                for path, device in devices:
+                    self._handle(path, device, log)
+                self._discover(not connected or time.monotonic() < self._search_until)
+            except dbus.DBusException as exc:
+                log(f"wireless: {exc.get_dbus_message()}")
+        try:
+            self._discover(False)
+        except dbus.DBusException:
+            pass
+
+    def _discover(self, on: bool) -> None:
+        active = self.searching and bool(self._get("Discovering"))
+        if on != active:
+            adapter = dbus.Interface(self.bus.get_object(BLUEZ, self.path), "org.bluez.Adapter1")
+            adapter.StartDiscovery() if on else adapter.StopDiscovery()
+        self.searching = on
+
+    def _gamepads(self, ignore: set[str]) -> list[tuple[str, dict]]:
         with self.bluetooth.lock:
             objects = self.bluetooth.objects()
+        found = []
         for path, interfaces in objects.items():
             device = interfaces.get("org.bluez.Device1")
-            if not device or not path.startswith(self.path + "/"):
+            if (not device or not path.startswith(self.path + "/")
+                    or str(device["Address"]) in ignore):
                 continue
-            if str(device["Address"]) in ignore or "RSSI" not in device:
-                continue                # ours, or remembered but not here now
-            device_class = int(device.get("Class", 0))
-            is_pad = ((device_class >> 8) & 0x1F == 5 and (device_class >> 2) & 0xF in (1, 2))
-            if is_pad or device.get("Icon") == "input-gaming" or device.get("Appearance") == 0x03C4:
-                yield str(path), device
+            if is_gamepad(device):
+                found.append((str(path), device))
+        return found
 
-    def pair(self, ignore: set[str], log, stopping, seconds: float = 45) -> int:
-        """Pair every gamepad in pairing mode nearby. Returns how many."""
-        bus = connect()                 # pairing blocks for up to 30 seconds
-        adapter = dbus.Interface(bus.get_object(BLUEZ, self.path), "org.bluez.Adapter1")
-        paired, failed = set(), set()
-        deadline = time.monotonic() + seconds
-        adapter.StartDiscovery()
+    def _handle(self, path: str, device: dict, log) -> None:
+        address, name = str(device["Address"]), str(device.get("Alias", device["Address"]))
+        here = "RSSI" in device         # answering our search, so in pairing mode
+        connected, bonded = bool(device.get("Connected")), bool(device.get("Bonded"))
+
+        def show(status: str) -> None:
+            self.found[address] = {"name": name, "status": status}
+
+        if bonded and connected:
+            self._last_connected[address] = time.monotonic()
+            self._attempts.pop(address, None)
+            if not device.get("Trusted"):
+                self._props(path).Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+            return show("connected")
+        if bonded:
+            if here and time.monotonic() - self._last_connected.get(address, 0) > 10:
+                # Awake but not connected. If it will not connect, it has
+                # forgotten us and needs pairing again.
+                show("pairing")
+                self._last_connected[address] = time.monotonic()
+                self._discover(False)
+                try:
+                    dbus.Interface(self.bus.get_object(BLUEZ, path),
+                                   "org.bluez.Device1").Connect(timeout=15)
+                except dbus.DBusException:
+                    if self._get("Powered"):
+                        log(f"{name} no longer knows this computer; pairing it again")
+                        self.forget(address)
+                return
+            return show("asleep")
+        if not here and not connected:
+            self.found.pop(address, None)       # only remembered, not present
+            return
+        if self._attempts.get(address, 0) >= 4:
+            return show("failed")
+
+        # It may already be connected without a key, having remembered us from
+        # before. Linux refuses input from it until pairing gives it one.
+        self._attempts[address] = self._attempts.get(address, 0) + 1
+        show("pairing")
+        log(f"pairing {name} ({address}), attempt {self._attempts[address]}")
+        self._discover(False)           # a radio busy searching drops new links
+        remote = dbus.Interface(self.bus.get_object(BLUEZ, path), "org.bluez.Device1")
         try:
-            while time.monotonic() < deadline and not stopping.is_set():
-                for path, device in self._gamepads(ignore):
-                    name = str(device.get("Alias", device["Address"]))
-                    if device.get("Connected") or path in paired or path in failed:
-                        continue
-                    try:
-                        if device.get("Paired"):
-                            # In pairing mode, so it has forgotten us.
-                            adapter.RemoveDevice(dbus.ObjectPath(path))
-                            continue
-                        log(f"pairing {name}")
-                        remote = dbus.Interface(bus.get_object(BLUEZ, path),
-                                                "org.bluez.Device1")
-                        remote.Pair(timeout=30)
-                        self._props(path).Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
-                        remote.Connect(timeout=30)
-                        paired.add(path)
-                        # Long enough for a second one held at the same time.
-                        deadline = min(deadline, time.monotonic() + 8)
-                        log(f"paired {name}")
-                    except dbus.DBusException as exc:
-                        log(f"could not pair {name}: {exc.get_dbus_message()}")
-                        failed.add(path)
-                stopping.wait(1)
-        finally:
-            try:
-                adapter.StopDiscovery()
-            except dbus.DBusException:
-                pass
-            bus.close()
-        return len(paired)
+            remote.Pair(timeout=25)
+        except dbus.DBusException as exc:
+            log(f"pairing {name}: {exc.get_dbus_message()}")
+        try:
+            if not self._props(path).Get("org.bluez.Device1", "Bonded"):
+                log(f"no key was saved for {name}; starting over")
+                if not self._get("Powered"):
+                    self._attempts.pop(address)         # the radio's fault, not its
+                return self.forget(address)
+            log(f"paired {name}")
+            self._last_connected[address] = time.monotonic()
+            self._props(path).Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+            remote.Connect(timeout=20)
+        except dbus.DBusException as exc:
+            # Usually it has connected by itself meanwhile. If not, it can be
+            # woken with its own button, now that it is paired.
+            log(f"connecting {name}: {exc.get_dbus_message()}")

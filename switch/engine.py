@@ -246,7 +246,11 @@ class Engine:
                 self.receiver = bluez.Receiver(self.bluetooth, receiver["name"])
                 self.receiver.open()
                 self.log(f"wireless gamepads connect to {receiver['label']} ({receiver['name']})")
-                self._run(self._keep_receiving)
+            self.bluetooth.settle([s.adapter for s in self.servers]
+                                  + ([self.receiver] if self.receiver else []), self.stopping)
+            if receiver:
+                ours = {radio["address"] for radio in senders}
+                self._run(lambda: self.receiver.run(ours, self.log, self.stopping))
             self.inputs.set_slots(len(self.servers))
             for server in self.servers:
                 self._run(server.run_logged)
@@ -259,26 +263,16 @@ class Engine:
         self.threads.append(thread)
         thread.start()
 
-    def _keep_receiving(self) -> None:
-        while not self.stopping.wait(2):
-            self.receiver.keep_visible()
-
     @property
     def alive(self) -> bool:
         return any(thread.is_alive() for thread in self.threads)
-
-    def pair(self) -> int:
-        if not self.receiver:
-            raise RuntimeError("no radio is set to receive wireless gamepads")
-        ours = {server.adapter.address for server in self.servers}
-        return self.receiver.pair(ours, self.log, self.stopping)
 
     def stop(self) -> None:
         self.stopping.set()
         for server in self.servers:
             server.close()
         for thread in self.threads:
-            thread.join(3)
+            thread.join(30)             # pairing may be in progress
         for adapter in [s.adapter for s in self.servers] + [self.receiver]:
             if adapter:
                 adapter.close()

@@ -1,4 +1,4 @@
-# Controller Hub
+# Kinsman Controller Hub
 
 Connect controllers to a Linux laptop and rebroadcast them over Bluetooth as
 Switch Pro Controllers. Nothing is installed on the console.
@@ -10,24 +10,33 @@ PS4 / PS5 / Xbox / Nintendo / generic USB pad, or the keyboard
 
 ## Install
 
-Download `controller-hub_*_all.deb` from this repository's Releases, then:
+Works on a live USB of Ubuntu or Lubuntu. While this repository is private, log
+in to GitHub first:
 
-    sudo apt install ./controller-hub_*_all.deb
-    controller-hub                # or find Controller Hub in the menu
+    sudo apt install -y gh && gh auth login
+    gh api -H "Accept: application/vnd.github.raw" \
+      "repos/relipse/bluetooth-gamepad-core-broadcaster/contents/install.sh?ref=switch-pro-controller" | sh
 
-Or without installing: `sudo apt install python3-pyqt6 python3-evdev python3-dbus
-python3-gi`, then `python3 switch/app.py`.
+`install.sh` fetches the package, installs it and starts the program. It works
+without a login once the package is at a public address: set `HUB_URL` to the
+folder holding the `.deb`, or make the release public.
+
+Afterwards it is in the menu, or run `kinsman-controller-hub`.
 
 ## Use
 
-1. Plug in a controller by USB, or press **Pair a wireless controller** and put it
-   in pairing mode (PS4: hold Share and PS until the light flashes fast).
-2. On the line *Broadcast [controller] to [device] as [Pro Controller]*, pick the
-   controller and press **Broadcast**.
+1. Start it. It looks for controllers straight away.
+2. Put yours in pairing mode (PS4: hold Share and PS until the light flashes
+   fast), or plug it in by USB. It is paired and broadcast by itself.
 3. On the Switch open **Controllers > Change Grip/Order** and wait.
 
-Click any button in the pictures to remap it. Mappings are kept per controller
-model in `~/.config/controller-hub.json`; **Save mappings** exports them.
+After the first time, press PS on the controller to reconnect it.
+
+**Remap** has ready-made layouts, **Guided setup** (press each button as it lights
+up), and **Save layout as** to keep one per game. Clicking any button in the
+pictures changes just that one. Layouts are kept per controller model in
+`~/.config/kinsman-controller-hub.json`; *Advanced > Save mappings* exports the
+mappings in use. The log is `~/.cache/kinsman-controller-hub.log`.
 
 Keyboard: F12 or Ctrl+backslash sends it to the controller and gets it back.
 Ctrl+1 to Ctrl+9 picks the controller. The default keys are in `inputs.py`.
@@ -39,8 +48,8 @@ radio either broadcasts one controller or receives wireless gamepads. With a
 built-in radio and one dongle that means either:
 
 - wireless gamepads in, one controller out (the default), or
-- USB gamepads only, two controllers out: set *Wireless controllers connect
-  through* to *Nothing*.
+- USB gamepads only, two controllers out: under *Advanced*, set *Wireless
+  controllers connect through* to *Nothing*.
 
 Four wireless gamepads to four controllers takes the built-in radio and four
 dongles. While the hub is on, Bluetooth audio on the laptop is paused.
@@ -65,12 +74,23 @@ dongles. While the hub is on, Bluetooth audio on the laptop is paused.
   with two controllers at once, driven by two simulated PS4 pads.
 - Linux's own Nintendo driver pairs with the emulated controller and accepts it,
   which also proves one radio can receive gamepads while another broadcasts.
+- With the installed 1.1 program and nothing clicked: a wireless gamepad in
+  pairing mode is found, paired and connected, and a simulated PS4 pad is
+  broadcast and reaches the stand-in console.
 - A MacBook Pro recognises it and completes the full Pro Controller setup.
 
 Not yet confirmed: a real Switch or Switch 2, real PS4/PS5/Xbox pads, and button
 input on the Mac.
 
 # Findings
+
+- Blueman switches every radio off a few seconds after the Bluetooth service
+  restarts, if one was slow to come up. Pairing at that moment is lost, so the
+  hub waits for the radios to stay on before it searches.
+- BlueZ refuses input from a gamepad that connects without a stored key
+  ("Rejected connection from !bonded device"). It has to be paired first.
+- BlueZ refuses to pair again with a device whose old key it still has, unless
+  `JustWorksRepairing = always`. The hub sets that while it runs.
 
 Goal: keyboard or gamepad on a Linux laptop -> USB Bluetooth dongle -> Switch /
 Switch 2, with nothing installed on the console. Other consoles later.

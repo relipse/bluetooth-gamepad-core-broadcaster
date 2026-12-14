@@ -25,9 +25,7 @@ def main() -> int:
     ap.add_argument("--adapter", action="append", metavar="HCI",
                     help="radio to send from, repeat for more (default: all, dongles first)")
     ap.add_argument("--receive", metavar="HCI",
-                    help="radio to keep for wireless gamepads instead of sending")
-    ap.add_argument("--pair", action="store_true",
-                    help="with --receive: pair gamepads that are in pairing mode")
+                    help="radio to find and pair wireless gamepads with, instead of sending")
     ap.add_argument("--capture", action="store_true",
                     help="send the keyboard to the console from the start")
     ap.add_argument("-v", "--verbose", action="store_true", help="show the console's requests")
@@ -43,7 +41,7 @@ def main() -> int:
         print(f"{exc}\nsudo apt install python3-evdev python3-dbus python3-gi", file=sys.stderr)
         return 2
 
-    radios = {radio["name"]: radio for radio in bluez.radios()}
+    radios = {radio["name"]: radio for radio in bluez.all_radios()}
     names = args.adapter or [name for name in radios if name != args.receive]
     unknown = {*names, args.receive or ""} - {*radios, ""}
     if unknown or not names or args.receive in names:
@@ -55,8 +53,6 @@ def main() -> int:
     try:
         engine.start([radios[name] for name in names], radios.get(args.receive))
         print(KEY_HELP, flush=True)
-        if args.pair:
-            engine._run(engine.pair)
         while not inputs.quit and engine.alive:
             inputs.poll(0.02)
     except KeyboardInterrupt:

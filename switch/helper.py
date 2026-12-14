@@ -5,8 +5,11 @@ Speaks one JSON object per line: commands on stdin, events on stdout. It exits,
 restoring normal Bluetooth, as soon as stdin closes, so it cannot outlive the
 window that started it.
 
+With `auto` on, which it is at first, it looks for wireless gamepads by itself
+and broadcasts every controller that has a gamepad.
+
 Commands: broadcast {slot, on} | route {slot, device} | receive {radio}
-          pair | hub_off | capture {on} | learn {device} | mappings {mappings}
+          search | auto {on} | hub_off | capture {on} | learn {device} | mappings {mappings}
 Events:   state {...} | log {text} | learned {device, source}
 """
 
@@ -22,7 +25,7 @@ import time
 
 import bluez
 from engine import Engine
-from inputs import Inputs
+from inputs import KEYBOARD, Inputs
 
 _write_lock = threading.Lock()
 
@@ -42,18 +45,26 @@ class Helper:
         self.inputs = Inputs(log=log, on_learned=lambda device, source: emit(
             "learned", device=device, source=source))
         self.engine = Engine(self.inputs, log, verbose=False)
-        self.radios = bluez.radios()
-        # With two or more radios, keep a built-in one for wireless gamepads.
-        built_in = [r for r in self.radios if not r["dongle"]]
-        self.receive = built_in[-1]["address"] if built_in and len(self.radios) > 1 else None
+        self.radios = bluez.all_radios()
+        self.receive: str | None = None
+        self.receive_chosen = False     # by the user, so leave it alone
+        self.choose_receiver()
         self.inputs.set_slots(len(self.senders()))
         self.hub = False
         self.busy = ""                  # what the worker is doing, for the user
-        self.pairing = False
         self.error = ""
+        self.auto = True
+        self.stopped: set[int] = set()  # controllers the user switched off
         self.jobs: queue.Queue = queue.Queue()
         self.next_radio_check = 0.0
         self.closing = False
+
+    def choose_receiver(self) -> None:
+        """With two or more radios, keep a built-in one for wireless gamepads."""
+        if not self.receive_chosen:
+            spare = [r["address"] for r in self.radios if not r["dongle"]] or [
+                r["address"] for r in self.radios]
+            self.receive = spare[-1] if len(self.radios) > 1 else None
 
     def senders(self) -> list[dict]:
         return [r for r in self.radios if r["address"] != self.receive]
@@ -79,7 +90,7 @@ class Helper:
     def hub_on(self) -> None:
         if self.hub:
             return
-        self.radios = bluez.radios()
+        self.radios = bluez.all_radios({r["address"] for r in self.radios})
         if not self.senders():
             raise RuntimeError("No Bluetooth radio is free to broadcast. Plug in a USB "
                                "Bluetooth dongle, or stop using one for wireless gamepads.")
@@ -97,27 +108,50 @@ class Helper:
         if self.hub and slot < len(self.engine.servers):
             self.engine.servers[slot].enabled = on
 
-    def pair(self) -> None:
-        self.hub_on()
-        if not self.pairing:
-            self.pairing = True
-            threading.Thread(target=self.search, daemon=True).start()
-
     def search(self) -> None:
-        """On its own thread, so broadcasting can start meanwhile."""
-        try:
-            if not self.engine.pair():
-                self.error = ("No new controller found. Put it in pairing mode, keep it close, "
-                              "and try again.")
-        except Exception as exc:
-            self.error = f"Could not search for controllers: {exc}"
-            log(self.error)
-        finally:
-            self.pairing = False
+        self.hub_on()
+        if self.engine.receiver:
+            self.engine.receiver.search()
+
+    def automate(self) -> None:
+        """Do what the user would otherwise click."""
+        if not self.auto or self.busy or not self.jobs.empty():
+            return
+        with_pad = {slot for device in self.inputs.devices() if device["id"] != KEYBOARD
+                    for slot in device["slots"]}
+        if not self.hub:
+            if not self.error and self.senders() and (self.receiver() or with_pad):
+                self.jobs.put(("Starting", self.hub_on))
+            return
+        for server in self.engine.servers:
+            if server.slot in with_pad - self.stopped:
+                server.enabled = True
+
+    def check_radios(self) -> None:
+        """Take in a dongle plugged in since the start."""
+        radios = bluez.radios()
+        known = {r["address"] for r in self.radios}
+        if not self.hub:
+            if radios != self.radios and bluez.unblocked():
+                self.radios = radios
+                self.error = ""
+                self.choose_receiver()
+                self.inputs.set_slots(len(self.senders()))
+        elif ({r["address"] for r in radios} - known
+                and not any(s.state in ("setup", "ready") for s in self.engine.servers)):
+            log("new Bluetooth radio found")
+
+            def restart():
+                self.hub_off()
+                self.radios = bluez.all_radios(known)
+                self.choose_receiver()
+                self.inputs.set_slots(len(self.senders()))
+                self.hub_on()
+            self.jobs.put(("Adding the new radio", restart))
 
     def set_receiver(self, address: str | None) -> None:
         self.hub_off()                  # roles are fixed while the hub runs
-        self.receive = address
+        self.receive, self.receive_chosen = address, True
         self.inputs.set_slots(len(self.senders()))
 
     # -- commands ------------------------------------------------------------
@@ -126,12 +160,16 @@ class Helper:
         kind = message.get("cmd")
         if kind == "broadcast":
             slot, on = int(message["slot"]), bool(message["on"])
+            (self.stopped.discard if on else self.stopped.add)(slot)
             self.jobs.put(("Starting" if on else "Stopping",
                            lambda: self.broadcast(slot, on)))
-        elif kind == "pair":
-            self.jobs.put(("Getting ready to pair", self.pair))
+        elif kind == "search":
+            self.jobs.put(("Getting ready", self.search))
+        elif kind == "auto":
+            self.auto, self.error = bool(message["on"]), ""
+            self.stopped.clear()
         elif kind == "hub_off":
-            self.engine.stopping.set()  # cuts a running search for gamepads short
+            self.auto = False           # or it would start straight away again
             self.jobs.put(("Restoring Bluetooth", self.hub_off))
         elif kind == "receive":
             address = message.get("radio")
@@ -155,6 +193,7 @@ class Helper:
 
     def state(self) -> dict:
         servers = list(self.engine.servers) if self.hub else []
+        receiver = self.engine.receiver if self.hub else None
         outputs = []
         for slot, radio in enumerate(self.senders()):
             server = servers[slot] if slot < len(servers) else None
@@ -166,7 +205,10 @@ class Helper:
                 "pressed": sorted(pressed),
                 "left": [round(v, 1) for v in left], "right": [round(v, 1) for v in right],
             })
-        return {"hub": self.hub, "busy": self.busy, "pairing": self.pairing, "error": self.error,
+        return {"hub": self.hub, "busy": self.busy, "auto": self.auto, "error": self.error,
+                "searching": bool(receiver and receiver.searching),
+                "nearby": sorted(receiver.found.copy().values(), key=lambda d: d["name"])
+                if receiver else [],
                 "radios": self.radios, "receive": self.receive, "outputs": outputs,
                 "devices": self.inputs.devices(), "captured": self.inputs.captured}
 
@@ -180,12 +222,10 @@ class Helper:
                 self.inputs.poll(0.02)
                 self.inputs.quit = False        # Ctrl+C means nothing to a window
                 now = time.monotonic()
-                if not self.hub and not self.busy and now >= self.next_radio_check:
+                if not self.busy and now >= self.next_radio_check:
                     self.next_radio_check = now + 3
-                    radios = bluez.radios()
-                    if radios != self.radios:
-                        self.radios = radios
-                        self.inputs.set_slots(len(self.senders()))
+                    self.check_radios()
+                self.automate()
                 if now >= next_state:
                     next_state = now + 0.1
                     state = self.state()

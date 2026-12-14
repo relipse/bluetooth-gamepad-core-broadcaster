@@ -1,33 +1,41 @@
 #!/usr/bin/env python3
-"""Controller Hub: play a Switch with the gamepads connected to this computer.
+"""Kinsman Controller Hub: play a Switch with the gamepads connected to this computer.
 
-    python3 switch/app.py [--broadcast]      # --broadcast starts every controller
+    python3 switch/app.py
 
 Runs as you. helper.py does the parts that need root.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import QProcess, QTimer
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+    QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+    QVBoxLayout, QWidget,
 )
 
 from inputs import KEYBOARD, STICK_TARGETS, clean_mapping, source_label
 from padview import PadView, family
 from procon import BUTTONS
 
+NAME = "Kinsman Controller Hub"
 HERE = Path(__file__).resolve().parent
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "controller-hub.json"
+CONFIG = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+          / "kinsman-controller-hub.json")
+OLD_CONFIG = CONFIG.with_name("controller-hub.json")     # its name before 1.1
+LOG = (Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+       / "kinsman-controller-hub.log")
 
 # More kinds of host and controller belong here once engine.py can act as them.
 HOSTS = {
@@ -54,6 +62,10 @@ QFrame#card { border: 1px solid palette(mid); border-radius: 8px; background: pa
 QLabel#title { font-size: 17pt; font-weight: 600; }
 QLabel#word { font-size: 11pt; }
 QLabel#error { color: #c0392b; }
+QLabel#step { border-radius: 12px; padding: 4px 12px; }
+QLabel#step[look="todo"] { background: #e6e8ec; color: #555b66; }
+QLabel#step[look="now"] { background: #ffe9bd; color: #6b4700; font-weight: 600; }
+QLabel#step[look="done"] { background: #cdeed6; color: #14532d; font-weight: 600; }
 QComboBox, QPushButton { min-height: 28px; padding: 2px 10px; }
 QPushButton#go { font-weight: 600; min-width: 110px; }
 QPushButton#go[on="false"] { background: #d7263d; color: white; border-radius: 6px; }
@@ -63,7 +75,7 @@ QPushButton#go[on="false"]:disabled { background: #a0a0a0; }
 
 def load_config() -> dict:
     try:
-        config = json.loads(CONFIG.read_text())
+        config = json.loads((CONFIG if CONFIG.exists() else OLD_CONFIG).read_text())
         return config if isinstance(config, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -99,6 +111,131 @@ def show_device(view: PadView, device: dict | None) -> None:
     sources = device.get("sources")
     view.available = set(sources) if sources else None
     view.show_input(device.get("held", ()), *device.get("sticks", ()))
+
+
+def restyle(widget: QWidget, name: str, value: str) -> None:
+    if widget.property(name) != value:
+        widget.setProperty(name, value)
+        widget.style().polish(widget)
+
+
+class Steps(QWidget):
+    """Connect controller > Broadcast > Join on the Switch, as it happens."""
+
+    def __init__(self):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.labels = [QLabel(objectName="step") for _ in range(3)]
+        for i, label in enumerate(self.labels):
+            if i:
+                row.addWidget(QLabel("›"))
+            row.addWidget(label)
+        row.addStretch()
+
+    def show_steps(self, texts: list[str], done: list[bool]) -> None:
+        current = done.index(False) if False in done else len(done)
+        for i, (label, text) in enumerate(zip(self.labels, texts)):
+            label.setText(f"✓ {text}" if done[i] else f"{i + 1}  {text}")
+            restyle(label, "look", "done" if done[i] else "now" if i == current else "todo")
+
+
+class FinderCard(QFrame):
+    """Shows the search for wireless controllers and how to be found."""
+
+    MODELS = {
+        "PS4": ("playstation", ("key:314", "key:316"),
+                "Hold <b>SHARE</b> and the <b>PS button</b> together for about 5 seconds, until "
+                "the light bar flashes quickly in pairs. Then let go."),
+        "PS5": ("playstation", ("key:314", "key:316"),
+                "Hold <b>CREATE</b> and the <b>PS button</b> together for about 5 seconds, until "
+                "the light flashes quickly. Then let go."),
+        "Xbox": ("xbox", ("key:316",),
+                 "Press the <b>Xbox button</b> to turn it on, then hold the small <b>pairing "
+                 "button</b> on the top edge until the Xbox button flashes quickly."),
+        "Switch": ("nintendo", (),
+                   "Hold the small round <b>sync button</b> on the top edge (the side rail on a "
+                   "Joy-Con) until the lights run back and forth."),
+    }
+    STATUS = {"pairing": "Pairing…", "connected": "Connected", "asleep":
+              "Paired. Press its PS / Xbox / Home button to wake it.",
+              "failed": "Could not pair. Put it in pairing mode and press Search again."}
+
+    def __init__(self, hub: "Hub"):
+        super().__init__(objectName="card")
+        self.hub = hub
+        self.heading = QLabel(objectName="word")
+        self.busy = QProgressBar(textVisible=False, maximum=0)
+        self.busy.setFixedHeight(6)
+        self.model = QComboBox()
+        self.model.addItems(self.MODELS)
+        self.model.currentTextChanged.connect(self.show_model)
+        self.picture = PadView("playstation")
+        self.picture.setFixedSize(230, 150)
+        self.how = QLabel(wordWrap=True)
+        self.nearby = QLabel(wordWrap=True)
+        self.search = QPushButton("Search again")
+        self.search.clicked.connect(lambda: hub.send("search"))
+        self.flash = QTimer(self, interval=450)
+        self.flash.timeout.connect(self.blink)
+
+        top = QHBoxLayout()
+        top.addWidget(self.heading, 1)
+        top.addWidget(self.search)
+        self.help = QWidget()
+        pick = QHBoxLayout()
+        pick.addWidget(QLabel("My controller is"))
+        pick.addWidget(self.model)
+        pick.addStretch()
+        words = QVBoxLayout()
+        words.addLayout(pick)
+        words.addWidget(self.how)
+        words.addStretch()
+        row = QHBoxLayout(self.help)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.picture)
+        row.addLayout(words, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        for widget in (self.busy, self.nearby, self.help):
+            layout.addWidget(widget)
+        layout.insertLayout(0, top)
+        self.show_model(self.model.currentText())
+
+    def show_model(self, model: str) -> None:
+        kind, self.hold, how = self.MODELS[model]
+        self.picture.set_kind(kind)
+        self.picture.show_input(())
+        self.how.setText(how + "<br><br>Paired it here before? Just press its PS, Xbox or Home "
+                         "button. A USB cable works too.")
+
+    def blink(self) -> None:
+        self.picture.show_input(() if self.picture.lit else self.hold)
+
+    def show_state(self, state: dict) -> None:
+        self.setVisible(state["receive"] is not None)
+        pads = [d for d in state["devices"] if d["id"] != KEYBOARD]
+        waiting = not pads
+        pairing = [d["name"] for d in state["nearby"] if d["status"] == "pairing"]
+        if pairing:
+            text = f"Found {pairing[0]}. Pairing it now; keep it close."
+        elif state["searching"]:
+            text = "Looking for your controller…" if waiting else "Looking for another controller…"
+        elif not state["hub"]:
+            text = "Starting Bluetooth…" if state["auto"] else "Not searching"
+        else:
+            text = "Wireless controllers" if pads else "Waiting for the radio…"
+        self.heading.setText(text)
+        self.busy.setVisible(bool(pairing or state["searching"]))
+        self.nearby.setText("<br>".join(
+            f"<b>{html.escape(d['name'])}</b> &nbsp; {self.STATUS.get(d['status'], d['status'])}"
+            for d in state["nearby"]))
+        self.nearby.setVisible(bool(state["nearby"]))
+        self.search.setText("Find another" if pads else "Search again")
+        self.search.setEnabled(not state["busy"] and not pairing)
+        self.help.setVisible((waiting or state["searching"]) and not pairing)
+        if self.help.isVisible() != self.flash.isActive():
+            self.flash.start() if self.help.isVisible() else self.flash.stop()
 
 
 class RouteCard(QFrame):
@@ -138,7 +275,9 @@ class RouteCard(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
+        self.steps = Steps()
         layout.addLayout(line)
+        layout.addWidget(self.steps)
         layout.addLayout(pictures, 1)
         layout.addLayout(below)
 
@@ -171,10 +310,18 @@ class RouteCard(QFrame):
         fill(self.source, items, current)
         self.remap.setEnabled(current is not None)
 
+        chosen = next((d for d in state["devices"] if d["id"] == current), None)
+        is_pad = chosen is not None and current != KEYBOARD
+        host_name = "Switch" if self.host.currentData() == "switch" else "computer"
+        self.steps.show_steps(
+            [chosen["name"] if is_pad else "Keyboard" if chosen and self.on
+             else "Connect a controller",
+             "Broadcasting" if self.on else "Broadcast",
+             f"{host_name} connected".capitalize() if output["state"] == "ready"
+             else f"Join from the {host_name}"],
+            [bool(is_pad or (chosen and self.on)), self.on, output["state"] == "ready"])
         self.go.setText("Stop" if self.on else "Broadcast")
-        if self.go.property("on") != str(self.on).lower():
-            self.go.setProperty("on", str(self.on).lower())
-            self.go.style().polish(self.go)
+        restyle(self.go, "on", str(self.on).lower())
         self.go.setEnabled(not state["busy"])
         self.host.setEnabled(not self.on)
 
@@ -197,7 +344,23 @@ class RouteCard(QFrame):
         self.output_view.setEnabled(device is not None)
 
 
+def built_in_layouts(device: dict) -> dict[str, dict]:
+    """Ready-made layouts for a device. The first is the automatic one."""
+    standard = {k: list(v) for k, v in device["default"].items()}
+    layouts = {"Automatic": standard}
+    kind = family(device["profile"], device["name"])
+    if kind not in ("keyboard", "nintendo"):
+        swapped = dict(standard, A=standard["B"], B=standard["A"],
+                       X=standard["Y"], Y=standard["X"])
+        layouts["Match the letters (A is A)" if kind == "xbox"
+                else "Swap A/B and X/Y"] = swapped
+    return layouts
+
+
 class RemapDialog(QDialog):
+    GUIDE = ["A", "B", "X", "Y", "UP", "DOWN", "LEFT", "RIGHT", "L", "R", "ZL", "ZR",
+             "MINUS", "PLUS", "LS", "RS", "HOME", "CAPTURE", *STICK_TARGETS]
+
     def __init__(self, hub: "Hub", device: dict):
         super().__init__(hub)
         self.hub, self.device = hub, device
@@ -205,7 +368,7 @@ class RemapDialog(QDialog):
         self.mapping = {k: list(v) for k, v in device["mapping"].items()}
         self.waiting: str | None = None
         self.setWindowTitle(f"Remap {device['name']}")
-        self.resize(860, 720)
+        self.resize(920, 760)
         self.source_view = PadView("", clickable=True)
         self.output_view = PadView("pro", clickable=True)
         show_device(self.source_view, device)
@@ -239,22 +402,51 @@ class RemapDialog(QDialog):
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(grid_widget)
 
-        what = "key" if self.profile == KEYBOARD else "button"
+        self.what = what = "key" if self.profile == KEYBOARD else "button"
         self.intro = (f"Click a button on the Pro Controller, then press the {what} that should "
-                      "trigger it, or click it on the left.")
+                      "trigger it, or click it on the left. Guided setup asks for each in "
+                      "turn.")
         if self.profile != KEYBOARD:
             self.intro += " This applies to every controller of this model."
         self.hint = QLabel(self.intro, wordWrap=True)
-        reset, close = QPushButton("Reset to default"), QPushButton("Done")
-        for button in (reset, close):
-            button.setAutoDefault(False)
-        reset.clicked.connect(self.reset)
+        self.hint.setMinimumHeight(44)
+        self.layouts = QComboBox()
+        self.layouts.activated.connect(self.layout_chosen)
+        self.guide: list[str] = []      # targets still to ask for, in guided setup
+        self.before_guide: dict | None = None
+        self.start = QPushButton("Guided setup", objectName="go")
+        self.start.setProperty("on", "false")
+        self.start.clicked.connect(self.start_guide)
+        self.save = QPushButton("Save layout as…")
+        self.save.clicked.connect(self.save_layout)
+        self.delete = QPushButton("Delete layout")
+        self.delete.clicked.connect(self.delete_layout)
+        self.back, self.skip = QPushButton("Back"), QPushButton("Skip this one")
+        self.stop = QPushButton("Cancel guided setup")
+        self.back.clicked.connect(self.guide_back)
+        self.skip.clicked.connect(self.guide_skip)
+        self.stop.clicked.connect(self.guide_cancel)
+        self.progress = QProgressBar(format="%v of %m")
+        close = QPushButton("Done")
         close.clicked.connect(self.accept)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Layout"))
+        top.addWidget(self.layouts, 1)
+        for button in (self.save, self.delete, self.start):
+            top.addWidget(button)
         row = QHBoxLayout()
-        row.addWidget(reset)
+        for widget in (self.back, self.skip, self.stop):
+            row.addWidget(widget)
+        row.addWidget(self.progress, 1)
         row.addStretch()
         row.addWidget(close)
+        for button in self.findChildren(QPushButton) + [
+                close, self.start, self.save, self.delete, self.back, self.skip, self.stop]:
+            button.setAutoDefault(False)
+        self.list = scroll
         layout = QVBoxLayout(self)
+        layout.addLayout(top)
         layout.addWidget(self.hint)
         layout.addLayout(pictures, 3)
         layout.addWidget(scroll, 2)
@@ -274,7 +466,109 @@ class RemapDialog(QDialog):
                            else " / ".join(labels) or "not set")
 
         self.output_view.mark({self.waiting} if self.waiting else ())
-        self.source_view.mark(self.mapping.get(self.waiting, ()))
+        self.source_view.mark(() if self.guide else self.mapping.get(self.waiting, ()))
+        guiding = bool(self.guide)
+        for widget in (self.back, self.skip, self.stop, self.progress):
+            widget.setVisible(guiding)
+        for widget in (self.start, self.layouts, self.save, self.delete, self.list):
+            widget.setEnabled(not guiding)
+        self.show_layouts()
+
+    # -- layouts -------------------------------------------------------------
+
+    def all_layouts(self) -> dict[str, dict]:
+        saved = self.hub.config.get("layouts", {}).get(self.profile, {})
+        return {**built_in_layouts(self.device),
+                **{name: clean_mapping(mapping) for name, mapping in saved.items()}}
+
+    def layout_name(self) -> str | None:
+        def plain(mapping):
+            return {target: set(sources) for target, sources in mapping.items() if sources}
+        return next((name for name, mapping in self.all_layouts().items()
+                     if plain(mapping) == plain(self.mapping)), None)
+
+    def show_layouts(self) -> None:
+        current = self.layout_name()
+        items = [(name, name) for name in self.all_layouts()]
+        fill(self.layouts, items if current else [("Custom (not saved)", None), *items], current)
+        self.delete.setVisible(
+            current in self.hub.config.get("layouts", {}).get(self.profile, {}))
+
+    def layout_chosen(self) -> None:
+        mapping = self.all_layouts().get(self.layouts.currentData())
+        if mapping:
+            self.cancel()
+            self.use({k: list(v) for k, v in mapping.items()})
+            self.hint.setText(f"Now using “{self.layouts.currentText()}”. Press buttons to try it.")
+
+    def use(self, mapping: dict) -> None:
+        self.mapping = mapping
+        automatic = self.layout_name() == "Automatic"
+        self.hub.save_mapping(self.profile, None if automatic else mapping)
+        self.show_mapping()
+
+    def save_layout(self) -> None:
+        self.cancel()
+        name, ok = QInputDialog.getText(self, "Save layout", "Name, for example the game:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in built_in_layouts(self.device):
+            QMessageBox.information(self, "Save layout", f"“{name}” is built in. Pick another name.")
+            return
+        self.hub.config.setdefault("layouts", {}).setdefault(self.profile, {})[name] = {
+            k: list(v) for k, v in self.mapping.items()}
+        save_config(self.hub.config)
+        self.show_mapping()
+        self.hint.setText(f"Saved as “{name}”.")
+
+    def delete_layout(self) -> None:
+        self.hub.config["layouts"][self.profile].pop(self.layout_name(), None)
+        save_config(self.hub.config)
+        self.show_mapping()
+
+    # -- guided setup --------------------------------------------------------
+
+    def start_guide(self) -> None:
+        self.cancel()
+        self.before_guide, self.mapping = self.mapping, {}
+        self.steps = [t for t in self.GUIDE if t in self.buttons]
+        self.guide = list(self.steps)
+        self.progress.setMaximum(len(self.steps))
+        self.guide_next()
+
+    def guide_next(self, note: str = "") -> None:
+        if not self.guide:
+            self.waiting = None
+            self.hub.send("learn", device=None)
+            self.use(self.mapping)
+            self.hint.setText("All set, and already in use. Press buttons to try it. “Save "
+                              "layout as…” keeps it under a name.")
+            return
+        self.waiting = self.guide[0]
+        self.progress.setValue(len(self.steps) - len(self.guide) + 1)
+        self.hint.setText(f"{note}<span style='font-size:15pt'>Press the {self.what} for "
+                          f"<b>{TARGET_NAMES[self.waiting]}</b></span>, lit up on the right.")
+        self.hub.send("learn", device=self.device["id"])
+        self.show_mapping()
+
+    def guide_skip(self) -> None:
+        self.guide.pop(0)
+        self.guide_next()
+
+    def guide_back(self) -> None:
+        done = len(self.steps) - len(self.guide)
+        if done:
+            self.guide.insert(0, self.steps[done - 1])
+            self.mapping.pop(self.guide[0], None)
+            self.guide_next()
+
+    def guide_cancel(self) -> None:
+        self.guide = []
+        self.mapping = self.before_guide
+        self.cancel()
+
+    # -- live view and single changes ----------------------------------------
 
     def show_state(self, state: dict) -> None:
         device = next((d for d in state["devices"] if d["id"] == self.device["id"]), None)
@@ -286,6 +580,9 @@ class RemapDialog(QDialog):
             {target for target, sources in self.mapping.items()
              if not set(sources).isdisjoint(device.get("held", ()))},
             *device.get("sticks", ()))
+        # Pulse what is being asked for.
+        if self.guide and int(time.monotonic() * 2.5) % 2:
+            self.output_view.show_input({self.waiting}, *self.output_view.sticks)
 
     def source_clicked(self, source: str) -> None:
         if self.waiting:
@@ -322,6 +619,15 @@ class RemapDialog(QDialog):
     def learned(self, device: str, source: str) -> None:
         if device != self.device["id"] or not self.waiting:
             return
+        if self.guide:
+            used = next((t for t, sources in self.mapping.items() if source in sources), None)
+            if used:
+                self.guide_next(f"{source_label(source, self.profile)} is already "
+                                f"“{TARGET_NAMES[used]}”. Use another, or skip.<br>")
+                return
+            self.mapping[self.guide.pop(0)] = [source]
+            self.guide_next()
+            return
         target, self.waiting = self.waiting, None
         self.timeout.stop()
         moved = [t for t, sources in self.mapping.items() if source in sources and t != target]
@@ -337,29 +643,22 @@ class RemapDialog(QDialog):
             text += f" It no longer does “{TARGET_NAMES[moved[0]]}”."
         self.hint.setText(text)
 
-    def reset(self) -> None:
-        self.cancel()
-        self.mapping = {k: list(v) for k, v in self.device["default"].items()}
-        self.hub.save_mapping(self.profile, None)
-        self.show_mapping()
-
     def done(self, result: int) -> None:
-        self.cancel()
+        self.guide_cancel() if self.guide else self.cancel()
         super().done(result)
 
 
 class Hub(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Controller Hub")
-        self.resize(900, 640)
+        self.setWindowTitle(NAME)
+        self.resize(920, 800)
         self.config = load_config()
         self.state: dict | None = None
         self.cards: list[RouteCard] = []
         self.dialog: RemapDialog | None = None
         self.buffer = b""
         self.closing = False
-        self.start_all = "--broadcast" in sys.argv[1:]
 
         self.message = QLabel("Starting…", wordWrap=True)
         self.card_area = QVBoxLayout()
@@ -367,14 +666,15 @@ class Hub(QMainWindow):
         self.receive = QComboBox()
         self.receive.activated.connect(
             lambda: self.send("receive", radio=self.receive.currentData()))
-        self.pair = QPushButton("Pair a wireless controller")
-        self.pair.clicked.connect(self.pair_clicked)
+        self.finder = FinderCard(self)
+        self.finder.setVisible(False)
+        self.auto = QCheckBox("Find controllers and broadcast them automatically", checked=True)
+        self.auto.clicked.connect(lambda on: self.send("auto", on=on))
         self.hub_off = QPushButton("Restore normal Bluetooth")
         self.hub_off.clicked.connect(lambda: self.send("hub_off"))
-        self.details = QPushButton("Show details", checkable=True)
+        self.details = QPushButton("Advanced", checkable=True)
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=500)
-        self.log.setVisible(False)
-        self.details.toggled.connect(self.log.setVisible)
+        self.log.setMinimumHeight(140)
         load, save = QPushButton("Load mappings…"), QPushButton("Save mappings…")
         load.clicked.connect(self.load_mappings)
         save.clicked.connect(self.save_mappings)
@@ -382,10 +682,21 @@ class Hub(QMainWindow):
         radio_row = QHBoxLayout()
         radio_row.addWidget(QLabel("Wireless controllers connect through"))
         radio_row.addWidget(self.receive, 1)
-        radio_row.addWidget(self.pair)
+        files = QHBoxLayout()
+        for widget in (load, save):
+            files.addWidget(widget)
+        files.addStretch()
+        self.advanced = QWidget(visible=False)
+        panel = QVBoxLayout(self.advanced)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.addWidget(self.auto)
+        panel.addLayout(radio_row)
+        panel.addLayout(files)
+        panel.addWidget(QLabel("What has happened so far:"))
+        panel.addWidget(self.log, 1)
+        self.details.toggled.connect(self.advanced.setVisible)
         bottom = QHBoxLayout()
-        for widget in (self.details, load, save):
-            bottom.addWidget(widget)
+        bottom.addWidget(self.details)
         bottom.addStretch()
         bottom.addWidget(self.hub_off)
 
@@ -393,18 +704,20 @@ class Hub(QMainWindow):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(14)
-        layout.addWidget(QLabel("Controller Hub", objectName="title"))
+        layout.addWidget(QLabel(NAME, objectName="title"))
         layout.addWidget(self.message)
+        layout.addWidget(self.finder)
         layout.addLayout(self.card_area)
-        layout.addLayout(radio_row)
+        layout.addWidget(self.advanced)
         layout.addStretch()
-        layout.addWidget(self.log, 1)
         layout.addLayout(bottom)
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         scroll.setWidget(body)
         self.setCentralWidget(scroll)
         self.set_controls(False)
 
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        LOG.unlink(missing_ok=True)
         self.helper = QProcess(self)
         self.helper.readyReadStandardOutput.connect(self.read_helper)
         self.helper.readyReadStandardError.connect(self.read_errors)
@@ -438,13 +751,21 @@ class Hub(QMainWindow):
                 self.state = message
                 self.refresh()
             elif kind == "log":
-                self.log.appendPlainText(message["text"])
+                self.write_log(message["text"])
             elif kind == "learned" and self.dialog:
                 self.dialog.learned(message["device"], message["source"])
 
     def read_errors(self) -> None:
-        self.log.appendPlainText(
+        self.write_log(
             bytes(self.helper.readAllStandardError()).decode(errors="replace").rstrip())
+
+    def write_log(self, text: str) -> None:
+        self.log.appendPlainText(text)
+        try:
+            with LOG.open("a") as file:
+                file.write(text + "\n")
+        except OSError:
+            pass                        # it is still in the window
 
     def helper_finished(self, code: int) -> None:
         if self.closing:
@@ -455,14 +776,14 @@ class Hub(QMainWindow):
         self.message.setText(
             "Permission to use Bluetooth was not given. Close this window and open it again."
             if code in (126, 127) else
-            "The Bluetooth helper stopped unexpectedly. “Show details” says why. "
+            "The Bluetooth helper stopped unexpectedly. “Advanced” says why. "
             "Close this window and open it again.")
         self.message.style().polish(self.message)
 
     # -- display -------------------------------------------------------------
 
     def set_controls(self, enabled: bool) -> None:
-        for widget in (self.receive, self.pair, self.hub_off, *self.cards):
+        for widget in (self.receive, self.auto, self.finder, self.hub_off, *self.cards):
             widget.setEnabled(enabled)
 
     def refresh(self) -> None:
@@ -478,10 +799,6 @@ class Hub(QMainWindow):
             self.card_area.removeWidget(card)
             card.deleteLater()
         self.set_controls(True)
-        if self.start_all and state["outputs"]:
-            self.start_all = False
-            for slot in range(len(state["outputs"])):
-                self.send("broadcast", slot=slot, on=True)
         if self.dialog:
             self.dialog.show_state(state)
         for card, output in zip(self.cards, state["outputs"]):
@@ -491,16 +808,12 @@ class Hub(QMainWindow):
         fill(self.receive, [("Nothing (USB controllers only)", None)]
              + [(r["label"], r["address"]) for r in radios], state["receive"])
         self.receive.setEnabled(not state["busy"])
-        self.pair.setEnabled(not state["busy"] and not state["pairing"]
-                             and state["receive"] is not None)
+        self.auto.setChecked(state["auto"])
+        self.finder.show_state(state)
         self.hub_off.setEnabled(state["hub"])
 
         if state["error"]:
             text = state["error"]
-        elif state["pairing"]:
-            text = ("Looking for controllers. Put yours in pairing mode now. PS4: hold Share "
-                    "and PS until the light flashes fast. Xbox and Switch: hold the small "
-                    "pairing button.")
         elif state["busy"]:
             text = f"{state['busy']}…"
         elif not radios:
@@ -514,14 +827,11 @@ class Hub(QMainWindow):
             text = ("The hub is on, so headphones and other Bluetooth audio are paused. "
                     "“Restore normal Bluetooth” turns it off.")
         else:
-            text = ("Plug in a controller or pair one, then press Broadcast. Each Bluetooth "
-                    "dongle you add gives you one more controller to broadcast.")
+            text = ("Plug in a controller and it is broadcast by itself. Each Bluetooth dongle "
+                    "you add gives you one more controller to broadcast.")
         self.message.setObjectName("error" if state["error"] else "")
         self.message.style().polish(self.message)
         self.message.setText(text)
-
-    def pair_clicked(self) -> None:
-        self.send("pair")
 
     # -- mappings ------------------------------------------------------------
 
@@ -581,8 +891,8 @@ class Hub(QMainWindow):
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("Controller Hub")
-    app.setDesktopFileName("controller-hub")
+    app.setApplicationName(NAME)
+    app.setDesktopFileName("kinsman-controller-hub")
     app.setWindowIcon(QIcon(str(HERE / "icon.svg")))
     app.setStyleSheet(STYLE)
     hub = Hub()
