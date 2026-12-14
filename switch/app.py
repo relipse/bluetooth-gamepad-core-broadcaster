@@ -1187,8 +1187,11 @@ class Hub(QMainWindow):
         save.clicked.connect(self.save_mappings)
 
         radio_row = QHBoxLayout()
-        radio_row.addWidget(QLabel("Wireless controllers connect through"))
+        radio_row.addWidget(QLabel("Pair new wireless controllers with"))
         radio_row.addWidget(self.receive, 1)
+        why = QLabel("This radio is how they reach the computer. A controller comes back only to "
+                     "the radio it was paired with, so leave this alone once they are paired.",
+                     wordWrap=True)
         files = QHBoxLayout()
         for widget in (load, save):
             files.addWidget(widget)
@@ -1201,6 +1204,7 @@ class Hub(QMainWindow):
         panel.addWidget(self.update_row)
         panel.addWidget(self.auto)
         panel.addLayout(radio_row)
+        panel.addWidget(why)
         panel.addWidget(self.share)
         panel.addLayout(files)
         panel.addWidget(self.more)

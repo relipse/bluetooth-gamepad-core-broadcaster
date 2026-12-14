@@ -122,6 +122,13 @@ A controller that is plugged in but sends no buttons gets a tab with a red light
 hub tries to start it by itself; **Reconnect it** does what pulling the cable out and in
 does. With no tab at all, the computer does not see it: the cable may only charge.
 
+## Controllers that do not come back
+
+Press the Home or PS button once. A wireless controller calls only the radio it was last
+paired with, so keep the same dongles plugged in, and pair again after using it with a
+console or another computer. A live USB stick without saved changes forgets every pairing
+at shutdown. With three or four wireless controllers on one radio, plug some in by cable.
+
 ## How many controllers
 
 One for each Bluetooth radio, with no limit in the program (a Switch accepts 8): a

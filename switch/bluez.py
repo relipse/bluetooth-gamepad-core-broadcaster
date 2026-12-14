@@ -29,7 +29,9 @@ CONFIG = Path("/run/btgc-bluetooth.conf")
 # A console or gamepad that forgot us pairs again as if new. BlueZ refuses that
 # by default when it still has the old key.
 CONFIG_TEXT = ("[General]\nDeviceID = bluetooth:057E:2009:0001\n"
-               "JustWorksRepairing = always\n")
+               "JustWorksRepairing = always\n"
+               # Listen more often, so that a controller waking up gets through.
+               "FastConnectable = true\n")
 OVERRIDE = Path("/run/systemd/system/bluetooth.service.d/btgc-switch.conf")
 
 
@@ -114,7 +116,7 @@ def listen(address: str) -> list[socket.socket]:
                 if attempt == 9:
                     raise RuntimeError("another program is using the Bluetooth radio")
                 run("systemctl", "stop", "bluetooth")
-        sock.listen(1)
+        sock.listen(8)                  # after a restart they all come back at once
     return listeners
 
 
@@ -399,6 +401,33 @@ def is_keyboard(device: dict) -> bool:
             or device.get("Icon") == "input-keyboard" or device.get("Appearance") == 0x03C1)
 
 
+def paired_gamepads(address: str, store: Path = Path("/var/lib/bluetooth")) -> int:
+    """How many gamepads know this radio. Each comes back only to the one it was paired with."""
+    count = 0
+    for info in (store / address).glob("*/info"):
+        try:
+            text = info.read_text()
+        except OSError:
+            continue
+        device_class = re.search(r"^Class=(0x[0-9a-fA-F]+)", text, re.M)
+        name = re.search(r"^Name=(.*)", text, re.M)
+        if "[LinkKey]" in text and device_class and is_gamepad(
+                {"Class": int(device_class.group(1), 16), "Name": name.group(1) if name else ""}):
+            count += "nintendo switch" not in (name.group(1).lower() if name else "")
+    return count
+
+
+def should_search(now: float, connected: bool, asleep: bool, playing: bool, in_game: bool) -> bool:
+    """Whether to look for new gamepads at this moment.
+
+    A radio that is searching hardly hears one that wants to come back. So while any
+    might, or is connected, it only looks for a few seconds now and then.
+    """
+    if playing or connected and in_game:
+        return False
+    return now % 30 < 8 if connected or asleep else True
+
+
 class Receiver(Adapter):
     """A radio that wireless gamepads and mice connect to, as on any computer.
 
@@ -429,7 +458,8 @@ class Receiver(Adapter):
         super().__init__(bluetooth, name)
         self.shared, self.playing, self.in_game = shared, playing, in_game
         self.found: dict[str, dict] = {}        # address -> name, status; for display
-        self.searching = False
+        self.searching = False          # at this moment
+        self.looking = False            # now or again shortly; for display
         self._search_until = 0.0
         self._attempts: dict[str, int] = {}
         self._last_connected: dict[str, float] = {}
@@ -457,7 +487,7 @@ class Receiver(Adapter):
     def _run(self, ignore: set[str], log, stopping) -> None:
         while not stopping.wait(1):
             if not self.keep_visible():
-                self.searching = False
+                self.searching = self.looking = False
                 continue
             try:
                 devices = self._wanted(ignore)
@@ -469,10 +499,11 @@ class Receiver(Adapter):
                         del self.found[address]
                 for path, device in devices:
                     self._handle(path, device, log)
-                now = time.monotonic()
-                glance = not self.in_game() and now % 40 < 10
-                self._discover(not connected and not self.playing() or glance
-                               or now < self._search_until)
+                asleep = any(d.get("Bonded") and not d.get("Connected") for _, d in devices)
+                now, asked = time.monotonic(), time.monotonic() < self._search_until
+                state = bool(connected), asleep, self.playing(), self.in_game()
+                self.looking = asked or not connected and should_search(0, *state)
+                self._discover(asked or should_search(now, *state))
             except dbus.DBusException as exc:
                 log(f"wireless: {exc.get_dbus_message()}")
         try:

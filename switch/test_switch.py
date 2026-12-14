@@ -95,6 +95,34 @@ class Finding(unittest.TestCase):
                              expected, device)
 
 
+class ComingBack(unittest.TestCase):
+    def test_paired_gamepads(self):
+        import tempfile
+        from pathlib import Path
+        from bluez import paired_gamepads
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in (
+                    ("a", "[General]\nName=Wireless Controller\nClass=0x002508\n[LinkKey]\nKey=1"),
+                    ("b", "[General]\nName=Wireless Controller\nClass=0x002508\n"),
+                    ("c", "[General]\nName=Mouse\nClass=0x002580\n[LinkKey]\nKey=1")):
+                path = Path(folder, "radio", name)
+                path.mkdir(parents=True)
+                (path / "info").write_text(text)
+            self.assertEqual(paired_gamepads("radio", Path(folder)), 1)
+            self.assertEqual(paired_gamepads("other", Path(folder)), 0)
+
+    def test_search_leaves_room(self):
+        from bluez import should_search
+
+        def share(*state):
+            return sum(should_search(t, *state) for t in range(30)) / 30
+        self.assertEqual(share(False, False, False, False), 1, "nothing paired yet")
+        self.assertLess(share(False, True, False, False), 0.3, "one may come back")
+        self.assertLess(share(True, False, False, False), 0.3)
+        self.assertEqual(share(True, True, False, True), 0, "in a game")
+        self.assertEqual(share(False, True, True, True), 0)
+
+
 class Update(unittest.TestCase):
     def test_versions_agree(self):
         from pathlib import Path

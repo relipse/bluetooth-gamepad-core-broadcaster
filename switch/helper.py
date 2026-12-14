@@ -83,14 +83,15 @@ class Helper:
         self.closing = False
 
     def choose_receiver(self) -> None:
-        """Receive wireless gamepads on a built-in radio, if there is one.
+        """Receive wireless gamepads on the radio most of them were paired with, else
+        on a built-in one.
 
         A radio that cannot be shared is only spared when there are others.
         """
         if not self.receive_chosen:
-            spare = [r["address"] for r in self.radios if not r["dongle"]] or [
-                r["address"] for r in self.radios]
-            self.receive = spare[-1] if len(self.radios) > (0 if self.share else 1) else None
+            best = max(reversed(self.radios), default=None, key=lambda r: (
+                bluez.paired_gamepads(r["address"]), not r["dongle"]))
+            self.receive = best["address"] if len(self.radios) > (0 if self.share else 1) else None
 
     def senders(self) -> list[dict]:
         return [r for r in self.radios if self.share or r["address"] != self.receive]
@@ -269,7 +270,7 @@ class Helper:
                 "left": [round(v, 1) for v in left], "right": [round(v, 1) for v in right],
             })
         return {"hub": self.hub, "busy": self.busy, "auto": self.auto, "error": self.error,
-                "searching": bool(receiver and receiver.searching),
+                "searching": bool(receiver and receiver.looking),
                 "nearby": sorted(receiver.found.copy().values(), key=lambda d: d["name"])
                 if receiver else [],
                 "radios": self.radios, "dongles": self.dongles, "receive": self.receive, "share": self.share,
