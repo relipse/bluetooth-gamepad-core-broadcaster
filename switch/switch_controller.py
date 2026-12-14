@@ -76,11 +76,15 @@ class Server:
             log("already paired with a console: press any controller button to reconnect")
         half_open: dict[int, tuple[socket.socket, str]] = {}
         next_check = next_try = 0.0
+        was_visible = None
         while not self.inputs.quit:
             self.inputs.poll()
             now = time.monotonic()
             if now >= next_check:
-                self.adapter.ensure_class()
+                visible = self.adapter.keep_visible()
+                if visible != was_visible:
+                    log("visible to consoles" if visible else "radio is off; turning it back on")
+                    was_visible = visible
                 next_check = now + 2
             ready = select.select(self.listeners, [], [], 0.02)[0]
             for listener in ready:

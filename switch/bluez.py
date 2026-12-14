@@ -75,6 +75,7 @@ class Adapter:
     def __init__(self, name: str):
         self.name = name
         self.path = f"/org/bluez/{name}"
+        self._advertising = False
 
     def open(self) -> None:
         # BlueZ's own plugins hold the two HID channels and advertise the
@@ -89,20 +90,16 @@ class Adapter:
         dbus.mainloop.glib.threads_init()
         self.bus = dbus.SystemBus()
         self._wait_for_adapter()
-        self.address = str(self._props(self.path).Get("org.bluez.Adapter1", "Address"))
+        self.address = str(self._get("Address"))
 
         self._agent = _Agent(self.bus, AGENT_PATH)
         threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
         root = self.bus.get_object(BLUEZ, "/org/bluez")
-        agents = dbus.Interface(root, "org.bluez.AgentManager1")
-        agents.RegisterAgent(AGENT_PATH, "NoInputNoOutput")
-        agents.RequestDefaultAgent(AGENT_PATH)
+        self._agents = dbus.Interface(root, "org.bluez.AgentManager1")
+        self._agents.RegisterAgent(AGENT_PATH, "NoInputNoOutput")
 
-        self._set("Powered", True)
-        self._set("Alias", "Pro Controller")
         self._set("PairableTimeout", dbus.UInt32(0))
         self._set("DiscoverableTimeout", dbus.UInt32(0))
-        self._set("Pairable", True)
         dbus.Interface(root, "org.bluez.ProfileManager1").RegisterProfile(
             "/btgc/switch", "00001000-0000-1000-8000-00805f9b34fb", {
                 "ServiceRecord": (Path(__file__).parent / "sdp.xml").read_text(),
@@ -114,7 +111,7 @@ class Adapter:
     def _wait_for_adapter(self) -> None:
         for _ in range(50):
             try:
-                self._props(self.path).Get("org.bluez.Adapter1", "Address")
+                self._get("Address")
                 return
             except dbus.DBusException:
                 time.sleep(0.1)
@@ -123,23 +120,48 @@ class Adapter:
     def _props(self, path: str):
         return dbus.Interface(self.bus.get_object(BLUEZ, path), PROPERTIES)
 
+    def _get(self, name: str):
+        return self._props(self.path).Get("org.bluez.Adapter1", name)
+
     def _set(self, name: str, value) -> None:
         if isinstance(value, bool):
             value = dbus.Boolean(value)
         self._props(self.path).Set("org.bluez.Adapter1", name, value)
 
     def advertise(self) -> None:
-        self._set("Discoverable", True)
-        self.ensure_class()
+        self._advertising = True
+        self.keep_visible()
 
     def hide(self) -> None:
+        self._advertising = False
         self._set("Discoverable", False)
 
-    def ensure_class(self) -> None:
-        """BlueZ rewrites the class when discoverability changes, and consoles
-        do not list a device whose class is not a gamepad."""
-        if GAMEPAD_CLASS not in run("hciconfig", self.name, "class"):
-            run("hciconfig", self.name, "class", GAMEPAD_CLASS)
+    def keep_visible(self) -> bool:
+        """Called repeatedly while waiting, because other software interferes:
+
+        - Desktop applets (seen with Blueman) react to the Bluetooth service
+          restarting by switching every radio off, some seconds later, and may
+          claim the role of pairing agent.
+        - BlueZ rewrites the device class when discoverability changes, and
+          consoles do not list a device whose class is not a gamepad.
+
+        Returns False if the radio is still off and needs another attempt.
+        """
+        try:
+            if not self._get("Powered"):
+                subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
+                self._set("Powered", True)
+            self._set("Alias", "Pro Controller")
+            self._set("Pairable", True)
+            self._agents.RequestDefaultAgent(AGENT_PATH)
+            if self._advertising and not self._get("Discoverable"):
+                self._set("Discoverable", True)
+                time.sleep(0.2)
+            if GAMEPAD_CLASS not in run("hciconfig", self.name, "class"):
+                run("hciconfig", self.name, "class", GAMEPAD_CLASS)
+            return True
+        except (RuntimeError, dbus.DBusException):
+            return False
 
     def consoles(self) -> list[str]:
         """Addresses of consoles we hold a pairing key for."""

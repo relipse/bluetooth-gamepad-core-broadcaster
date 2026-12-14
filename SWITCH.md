@@ -1,4 +1,37 @@
-# Acting as a Switch Pro Controller — findings
+# Acting as a Switch Pro Controller
+
+```
+keyboard / gamepad -> Linux laptop -> USB Bluetooth dongle -> Switch or Switch 2
+```
+
+## Use it
+
+    sudo apt install python3-evdev python3-dbus python3-gi
+    sudo python3 switch/switch_controller.py
+
+On the console open **Controllers > Change Grip/Order**. Wait for `READY`.
+Wired gamepads work immediately. For the keyboard press **F12** (or
+Ctrl+backslash) to send it to the console and again to get it back; the key list
+is printed at startup. Ctrl+C quits and restores normal Bluetooth.
+
+- While it runs, the laptop's other Bluetooth devices (headphones, mice,
+  wireless gamepads) do not work, because BlueZ's plugins are off. Use a wired
+  gamepad.
+- `-v` shows what the console asks for. Start there if pairing fails.
+
+## How it was tested
+
+- `python3 switch/test_switch.py`: protocol and input mapping, no hardware.
+- `switch/fake_console.py`: the built-in radio acts as the console and runs the
+  setup conversation with the dongle over the air. Passes as of 2026-12-14,
+  including gamepad input.
+- **Not yet confirmed on a real Switch or Switch 2.**
+
+Blueman switches all radios off a few seconds after the Bluetooth service
+restarts. The app turns the dongle back on, so it can take about 15 seconds to
+become steadily visible.
+
+# Findings
 
 Goal: keyboard or gamepad on a Linux laptop -> USB Bluetooth dongle -> Switch /
 Switch 2, with nothing installed on the console. Other consoles later.
