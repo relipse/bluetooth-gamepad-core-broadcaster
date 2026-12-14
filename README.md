@@ -1,5 +1,14 @@
 # Bluetooth Gamepad Core Broadcaster
 
+## Kinsman Controller Hub (Linux)
+
+![Controller Hub playing a Switch with a PS4 controller](marketing/link-preview-1280x640.png)
+
+Play a Switch with PlayStation and Xbox controllers, a mouse or a keyboard. Install it
+from [kinsman.cc/bthub](https://kinsman.cc/bthub); how it works is in [SWITCH.md](SWITCH.md).
+
+## Phone broadcaster
+
 Pair a DualShock/DualSense to your iPhone once, and it shows up as a virtual
 gamepad on every computer you point it at. No re-pairing when you switch
 machines, no extra hardware.
