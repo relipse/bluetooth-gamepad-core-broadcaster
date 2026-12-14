@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from inputs import KEYBOARD, STICK_TARGETS, clean_mapping, source_label
+from padview import PadView, family
 from procon import BUTTONS
 
 HERE = Path(__file__).resolve().parent
@@ -89,6 +90,17 @@ def fill(box: QComboBox, items: list[tuple[str, object]], current) -> None:
         box.blockSignals(False)
 
 
+def show_device(view: PadView, device: dict | None) -> None:
+    """Draw one of your controllers with what is held on it."""
+    if device is None:
+        view.set_kind("")
+        return
+    view.set_kind(family(device["profile"], device["name"]))
+    sources = device.get("sources")
+    view.available = set(sources) if sources else None
+    view.show_input(device.get("held", ()), *device.get("sticks", ()))
+
+
 class RouteCard(QFrame):
     """One line: Broadcast [gamepad] to [Switch] as [Pro Controller]."""
 
@@ -106,7 +118,14 @@ class RouteCard(QFrame):
         self.go = QPushButton("Broadcast", objectName="go")
         self.remap = QPushButton("Remap…")
         self.status = QLabel(wordWrap=True)
-        self.live = QLabel()
+        self.source_view = PadView("", clickable=True)
+        self.source_view.setToolTip("Click to remap")
+        self.output_view = PadView("pro", clickable=True)
+        self.output_view.setToolTip("Click a button to choose what triggers it")
+        pictures = QHBoxLayout()
+        pictures.addWidget(self.source_view, 1)
+        pictures.addWidget(QLabel("➜", objectName="title"))
+        pictures.addWidget(self.output_view, 1)
 
         line = QHBoxLayout()
         for item in ("Broadcast", self.source, "to", self.host, "as", self.identity):
@@ -114,13 +133,13 @@ class RouteCard(QFrame):
                            1 if item in (self.source, self.host) else 0)
         below = QHBoxLayout()
         below.addWidget(self.status, 1)
-        below.addWidget(self.live)
         below.addWidget(self.remap)
         below.addWidget(self.go)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
         layout.addLayout(line)
+        layout.addLayout(pictures, 1)
         layout.addLayout(below)
 
         self.source.activated.connect(
@@ -128,6 +147,9 @@ class RouteCard(QFrame):
         self.host.activated.connect(self.host_chosen)
         self.go.clicked.connect(lambda: hub.send("broadcast", slot=slot, on=not self.on))
         self.remap.clicked.connect(lambda: hub.open_remap(self.source.currentData()))
+        self.source_view.clicked.connect(lambda _: hub.open_remap(self.source.currentData()))
+        self.output_view.clicked.connect(
+            lambda target: hub.open_remap(self.source.currentData(), target))
 
     def host_chosen(self) -> None:
         self.hub.config.setdefault("hosts", {})[str(self.slot)] = self.host.currentData()
@@ -169,11 +191,10 @@ class RouteCard(QFrame):
         elif self.on and current == KEYBOARD and not state["captured"]:
             text += " Press F12 to send your keyboard, F12 again to get it back."
         self.status.setText(text)
-        held = [TARGET_NAMES[name] for name in output["pressed"]]
-        for label, stick in (("left stick", output["left"]), ("right stick", output["right"])):
-            if any(stick):
-                held.append(label)
-        self.live.setText("  ".join(held))
+        device = next((d for d in state["devices"] if d["id"] == current), None)
+        show_device(self.source_view, device)
+        self.output_view.show_input(output["pressed"], output["left"], output["right"])
+        self.output_view.setEnabled(device is not None)
 
 
 class RemapDialog(QDialog):
@@ -184,30 +205,43 @@ class RemapDialog(QDialog):
         self.mapping = {k: list(v) for k, v in device["mapping"].items()}
         self.waiting: str | None = None
         self.setWindowTitle(f"Remap {device['name']}")
-        self.resize(560, 620)
+        self.resize(860, 720)
+        self.source_view = PadView("", clickable=True)
+        self.output_view = PadView("pro", clickable=True)
+        show_device(self.source_view, device)
+        self.source_view.clicked.connect(self.source_clicked)
+        self.output_view.clicked.connect(self.listen)
+        pictures = QHBoxLayout()
+        for title, view in ((f"Your {device['name']}", self.source_view),
+                            ("Pro Controller", self.output_view)):
+            column = QVBoxLayout()
+            column.addWidget(QLabel(title, objectName="word"))
+            column.addWidget(view, 1)
+            pictures.addLayout(column, 1)
 
         self.buttons: dict[str, QPushButton] = {}
         targets = [*BUTTONS, *(STICK_TARGETS if self.profile == KEYBOARD else ())]
         targets.sort(key=list(TARGET_NAMES).index)
         grid_widget = QWidget()
         grid = QGridLayout(grid_widget)
-        half = (len(targets) + 1) // 2
+        columns = 3
+        rows = -(-len(targets) // columns)
         for i, target in enumerate(targets):
             button = QPushButton()
             button.setAutoDefault(False)
             button.clicked.connect(lambda _, t=target: self.listen(t))
             self.buttons[target] = button
-            column = 0 if i < half else 2
-            grid.addWidget(QLabel(TARGET_NAMES[target]), i % half, column)
-            grid.addWidget(button, i % half, column + 1)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
+            column = 2 * (i // rows)
+            grid.addWidget(QLabel(TARGET_NAMES[target]), i % rows, column)
+            grid.addWidget(button, i % rows, column + 1)
+        for column in range(columns):
+            grid.setColumnStretch(2 * column + 1, 1)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(grid_widget)
 
         what = "key" if self.profile == KEYBOARD else "button"
-        self.intro = (f"Click a Pro Controller button, then press the {what} that should "
-                      "trigger it.")
+        self.intro = (f"Click a button on the Pro Controller, then press the {what} that should "
+                      "trigger it, or click it on the left.")
         if self.profile != KEYBOARD:
             self.intro += " This applies to every controller of this model."
         self.hint = QLabel(self.intro, wordWrap=True)
@@ -222,7 +256,8 @@ class RemapDialog(QDialog):
         row.addWidget(close)
         layout = QVBoxLayout(self)
         layout.addWidget(self.hint)
-        layout.addWidget(scroll, 1)
+        layout.addLayout(pictures, 3)
+        layout.addWidget(scroll, 2)
         layout.addLayout(row)
 
         self.timeout = QTimer(self, singleShot=True, interval=8000)
@@ -237,6 +272,32 @@ class RemapDialog(QDialog):
                                    if self.profile == KEYBOARD or self.exists(s))
             button.setText("press now…" if target == self.waiting
                            else " / ".join(labels) or "not set")
+
+        self.output_view.mark({self.waiting} if self.waiting else ())
+        self.source_view.mark(self.mapping.get(self.waiting, ()))
+
+    def show_state(self, state: dict) -> None:
+        device = next((d for d in state["devices"] if d["id"] == self.device["id"]), None)
+        if device is None:
+            self.hint.setText("This controller was disconnected.")
+            return
+        show_device(self.source_view, device)
+        self.output_view.show_input(
+            {target for target, sources in self.mapping.items()
+             if not set(sources).isdisjoint(device.get("held", ()))},
+            *device.get("sticks", ()))
+
+    def source_clicked(self, source: str) -> None:
+        if self.waiting:
+            self.hub.send("learn", device=None)
+            self.learned(self.device["id"], source)
+            return
+        does = [TARGET_NAMES[t] for t, sources in self.mapping.items() if source in sources]
+        self.source_view.mark({source})
+        self.output_view.mark({t for t, sources in self.mapping.items() if source in sources})
+        self.hint.setText(f"{source_label(source, self.profile)} does "
+                          f"{' and '.join(f'“{d}”' for d in does) or 'nothing'}. To change it, "
+                          "click a button on the Pro Controller first.")
 
     def exists(self, source: str) -> bool:
         available = self.device.get("sources")
@@ -291,7 +352,7 @@ class Hub(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Controller Hub")
-        self.resize(820, 560)
+        self.resize(900, 640)
         self.config = load_config()
         self.state: dict | None = None
         self.cards: list[RouteCard] = []
@@ -416,6 +477,8 @@ class Hub(QMainWindow):
             self.card_area.removeWidget(card)
             card.deleteLater()
         self.set_controls(True)
+        if self.dialog:
+            self.dialog.show_state(state)
         for card, output in zip(self.cards, state["outputs"]):
             card.show_state(output, state)
 
@@ -457,10 +520,12 @@ class Hub(QMainWindow):
 
     # -- mappings ------------------------------------------------------------
 
-    def open_remap(self, device_id: str) -> None:
+    def open_remap(self, device_id: str, target: str | None = None) -> None:
         device = next((d for d in self.state["devices"] if d["id"] == device_id), None)
         if device:
             self.dialog = RemapDialog(self, device)
+            if target:
+                self.dialog.listen(target)
             self.dialog.exec()
             self.dialog = None
 

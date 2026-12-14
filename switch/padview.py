@@ -115,7 +115,7 @@ def xbox_parts(labels=True) -> list[Part]:
                          (left, text("X"), "#6fb1ff"), (EAST, text("B"), "#ff7b7b"))),
         Part(SELECT, circle(190, 104, 9), "⧉"),
         Part(START, circle(250, 104, 9), "≡"),
-        Part(GUIDE, circle(220, 78, 14), "✕" if labels else "●"),
+        Part(GUIDE, circle(220, 78, 14), "◉" if labels else "●"),
     ]
 
 

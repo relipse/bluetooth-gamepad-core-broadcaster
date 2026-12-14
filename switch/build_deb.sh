@@ -1,0 +1,38 @@
+#!/bin/sh
+# Build dist/controller-hub_VERSION_all.deb:  switch/build_deb.sh 1.0.0
+set -eu
+version=${1:?usage: build_deb.sh VERSION}
+here=$(cd "$(dirname "$0")" && pwd)
+out=$here/../dist
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+chmod 755 "$root"
+
+app=$root/usr/share/controller-hub
+install -d "$app" "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" \
+    "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/doc/controller-hub" "$out"
+for file in app bluez engine helper inputs padview procon switch_controller; do
+    install -m 644 "$here/$file.py" "$app/"
+done
+install -m 644 "$here/sdp.xml" "$here/icon.svg" "$app/"
+install -m 644 "$here/LICENSE-NXBT" "$here/../SWITCH.md" "$root/usr/share/doc/controller-hub/"
+install -m 644 "$here/icon.svg" "$root/usr/share/icons/hicolor/scalable/apps/controller-hub.svg"
+install -m 644 "$here/controller-hub.desktop" "$root/usr/share/applications/"
+printf '#!/bin/sh\nexec /usr/bin/python3 -B /usr/share/controller-hub/app.py "$@"\n' \
+    > "$root/usr/bin/controller-hub"
+chmod 755 "$root/usr/bin/controller-hub"
+
+cat > "$root/DEBIAN/control" <<EOF
+Package: controller-hub
+Version: $version
+Architecture: all
+Maintainer: James Kinsman <noreply@github.com>
+Depends: python3 (>= 3.10), python3-pyqt6, python3-evdev, python3-dbus, python3-gi, bluez (>= 5.60), rfkill, pkexec | policykit-1
+Section: games
+Priority: optional
+Description: Rebroadcast gamepads as Switch Pro Controllers over Bluetooth
+ Connect a PS4, PS5, Xbox, Nintendo or generic USB gamepad, or use the
+ keyboard, and play a Nintendo Switch or Switch 2 with it. Each Bluetooth radio
+ in the computer can be one controller. Buttons can be remapped.
+EOF
+dpkg-deb --root-owner-group --build "$root" "$out/controller-hub_${version}_all.deb"

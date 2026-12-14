@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Controller Hub
+Comment=Play a Nintendo Switch with the controllers connected to this computer
+Exec=controller-hub
+Icon=controller-hub
+Categories=Game;Utility;
+Keywords=gamepad;bluetooth;switch;joystick;

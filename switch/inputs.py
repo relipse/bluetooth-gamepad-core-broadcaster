@@ -93,6 +93,14 @@ SONY_NAMES = {
     "key:314": "Share", "key:315": "Options", "key:316": "PS",
     "key:317": "L3", "key:318": "R3", "abs:2+": "L2", "abs:5+": "R2",
 }
+MODELS = {
+    "054c:05c4": "PS4 controller", "054c:09cc": "PS4 controller",
+    "054c:0ba0": "PS4 controller", "054c:0ce6": "PS5 controller",
+    "054c:0df2": "PS5 Edge controller", "054c:0268": "PS3 controller",
+    "057e:2009": "Switch Pro Controller", "057e:2006": "Joy-Con (L)",
+    "057e:2007": "Joy-Con (R)", "057e:200e": "Joy-Con grip",
+    "057e:2069": "Switch 2 Pro Controller",
+}
 COMMON_NAMES = {
     "abs:16-": "D-pad left", "abs:16+": "D-pad right",
     "abs:17-": "D-pad up", "abs:17+": "D-pad down",
@@ -151,8 +159,8 @@ def is_gamepad(keys: set[int], axes: list) -> bool:
 class Gamepad:
     def __init__(self, device: evdev.InputDevice):
         self.device = device
-        self.name = device.name
         self.profile = f"{device.info.vendor:04x}:{device.info.product:04x}"
+        self.name = MODELS.get(self.profile, device.name)
         # The same pad keeps this when it sleeps and comes back.
         self.id = f"{self.profile}/{device.uniq or device.phys or device.path}"
         self.info = dict(device.capabilities().get(e.EV_ABS, []))
@@ -299,12 +307,18 @@ class Inputs:
             if self.keyboards:
                 found.append({"id": KEYBOARD, "name": "Keyboard", "profile": KEYBOARD,
                               "slots": sorted(self.routes[KEYBOARD]), "mapping": self.keyboard_mapping(),
-                              "default": KEYBOARD_MAPPING})
+                              "default": KEYBOARD_MAPPING,
+                              # Never what is typed into other windows.
+                              "held": sorted(f"key:{k}" for k in self.held)
+                              if self.captured else []})
             for pad in self.pads.values():
                 found.append({"id": pad.id, "name": pad.name, "profile": pad.profile,
                               "slots": sorted(self.routes.get(pad.id, ())), "mapping": pad.mapping,
                               "default": pad.default_mapping,
-                              "sources": pad.available})
+                              "sources": pad.available,
+                              "held": sorted(pad.sources()),
+                              "sticks": [[round(v, 1) for v in stick]
+                                         for stick in pad.state()[1:]]})
             return found
 
     # -- reading ------------------------------------------------------------
@@ -321,7 +335,7 @@ class Inputs:
                     pad = Gamepad(device)
                     pad.mapping = self.mappings.get(pad.profile) or pad.default_mapping
                     self.pads[path] = pad
-                    self.log(f"gamepad: {device.name}")
+                    self.log(f"gamepad: {pad.name}")
                 elif {e.KEY_A, e.KEY_Z, e.KEY_SPACE} <= keys:
                     if self.grabbed:
                         device.grab()
