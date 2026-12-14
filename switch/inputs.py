@@ -1,21 +1,23 @@
-"""Read this laptop's keyboards and gamepads through evdev, and remap them.
+"""Read this laptop's keyboards, mice and gamepads through evdev, and remap them.
 
-Gamepads are always live. The keyboard is only sent to the console while
-captured (F12), and capturing takes it away from the desktop so that steering
-does not also type into whatever window is focused.
+Gamepads are always live. The keyboard and mouse count as one device and are only
+sent to the console while captured (F12). Capturing takes them away from the
+desktop, so that steering does not also type into whatever window is focused.
 
 A physical control is named by a string, its "source": "key:304" is a key or
 button, "abs:16-" an axis pushed negative. A mapping is {target: [sources]},
 where a target is a Pro Controller button or, for the keyboard, a stick
-direction. Mappings belong to a profile: "keyboard", or a gamepad model's USB
+direction. "MOUSE_STICK" in a keyboard mapping says which stick the mouse moves. Mappings belong to a profile: "keyboard", or a gamepad model's USB
 id, so every PS4 controller shares one.
 """
 
 from __future__ import annotations
 
+import math
 import select
 import threading
 import time
+from collections import deque
 
 import evdev
 from evdev import ecodes as e
@@ -24,9 +26,10 @@ from procon import BUTTONS
 
 KEYBOARD = "keyboard"
 TOGGLE_KEY = e.KEY_F12
+LAYOUT_KEY = e.KEY_F11
 CTRL = {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL}
 SLOT_KEYS = {e.KEY_1 + i: i for i in range(9)}
-RESERVED_KEYS = CTRL | {TOGGLE_KEY}
+RESERVED_KEYS = CTRL | {TOGGLE_KEY, LAYOUT_KEY}
 
 STICK_TARGETS = {
     "LSTICK_UP": (0, 0, 1), "LSTICK_DOWN": (0, 0, -1),
@@ -43,22 +46,61 @@ def _keys(*codes) -> list[str]:
 KEYBOARD_MAPPING = {
     "A": _keys(e.KEY_L), "B": _keys(e.KEY_K, e.KEY_SPACE),
     "X": _keys(e.KEY_I), "Y": _keys(e.KEY_J),
-    "L": _keys(e.KEY_Q), "R": _keys(e.KEY_E), "ZL": _keys(e.KEY_1), "ZR": _keys(e.KEY_3),
+    "L": _keys(e.KEY_Q), "R": _keys(e.KEY_E), 
+    "ZL": _keys(e.KEY_1, e.BTN_RIGHT), "ZR": _keys(e.KEY_3, e.BTN_LEFT),
     "UP": _keys(e.KEY_T), "DOWN": _keys(e.KEY_G),
     "LEFT": _keys(e.KEY_F), "RIGHT": _keys(e.KEY_H),
     "PLUS": _keys(e.KEY_ENTER), "MINUS": _keys(e.KEY_BACKSPACE),
     "HOME": _keys(e.KEY_ESC, e.KEY_HOME), "CAPTURE": _keys(e.KEY_P),
-    "LS": _keys(e.KEY_X), "RS": _keys(e.KEY_M),
+    "LS": _keys(e.KEY_X), "RS": _keys(e.KEY_M, e.BTN_MIDDLE),
     "LSTICK_UP": _keys(e.KEY_W), "LSTICK_DOWN": _keys(e.KEY_S),
     "LSTICK_LEFT": _keys(e.KEY_A), "LSTICK_RIGHT": _keys(e.KEY_D),
     "RSTICK_UP": _keys(e.KEY_UP), "RSTICK_DOWN": _keys(e.KEY_DOWN),
     "RSTICK_LEFT": _keys(e.KEY_LEFT), "RSTICK_RIGHT": _keys(e.KEY_RIGHT),
 }
 
+ARROWS = {"LEFT": e.KEY_LEFT, "RIGHT": e.KEY_RIGHT, "UP": e.KEY_UP, "DOWN": e.KEY_DOWN}
+WASD = {"LEFT": e.KEY_A, "RIGHT": e.KEY_D, "UP": e.KEY_W, "DOWN": e.KEY_S}
+SYSTEM_KEYS = {"PLUS": _keys(e.KEY_ENTER), "MINUS": _keys(e.KEY_BACKSPACE),
+               "HOME": _keys(e.KEY_ESC), "CAPTURE": _keys(e.KEY_P)}
+# Starting points for kinds of game; the first is the default.
+KEYBOARD_LAYOUTS = {
+    "Automatic": KEYBOARD_MAPPING,
+    "Shooter (mouse aims)": SYSTEM_KEYS | {
+        **{f"LSTICK_{way}": _keys(key) for way, key in WASD.items()},
+        **{f"RSTICK_{way}": _keys(key) for way, key in ARROWS.items()},
+        "ZR": _keys(e.BTN_LEFT), "ZL": _keys(e.BTN_RIGHT), "RS": _keys(e.BTN_MIDDLE, e.KEY_C),
+        "B": _keys(e.KEY_SPACE), "A": _keys(e.KEY_E), "X": _keys(e.KEY_F), "Y": _keys(e.KEY_R),
+        "L": _keys(e.KEY_Q, e.BTN_SIDE), "R": _keys(e.KEY_G, e.BTN_EXTRA),
+        "LS": _keys(e.KEY_LEFTSHIFT),
+        "UP": _keys(e.KEY_1), "RIGHT": _keys(e.KEY_2),
+        "DOWN": _keys(e.KEY_3), "LEFT": _keys(e.KEY_4),
+        "MOUSE_STICK": ["right"],
+    },
+    "Racing (W drives, A D steer)": SYSTEM_KEYS | {
+        "A": _keys(e.KEY_W, e.KEY_UP), "B": _keys(e.KEY_S, e.KEY_DOWN),
+        "LSTICK_LEFT": _keys(e.KEY_A, e.KEY_LEFT), "LSTICK_RIGHT": _keys(e.KEY_D, e.KEY_RIGHT),
+        "LSTICK_UP": _keys(e.KEY_I), "LSTICK_DOWN": _keys(e.KEY_K),
+        "ZR": _keys(e.KEY_SPACE), "ZL": _keys(e.KEY_LEFTSHIFT, e.KEY_E),
+        "X": _keys(e.KEY_Q), "Y": _keys(e.KEY_R), "L": _keys(e.KEY_1), "R": _keys(e.KEY_2),
+        "MOUSE_STICK": ["none"],
+    },
+    "Platformer (arrows and Z X A S)": SYSTEM_KEYS | {
+        **{f"LSTICK_{way}": _keys(key) for way, key in ARROWS.items()},
+        "B": _keys(e.KEY_Z, e.KEY_SPACE), "A": _keys(e.KEY_X),
+        "Y": _keys(e.KEY_A), "X": _keys(e.KEY_S),
+        "L": _keys(e.KEY_Q), "R": _keys(e.KEY_W), "ZL": _keys(e.KEY_1), "ZR": _keys(e.KEY_2),
+        "UP": _keys(e.KEY_T), "DOWN": _keys(e.KEY_G),
+        "LEFT": _keys(e.KEY_F), "RIGHT": _keys(e.KEY_H),
+        "MOUSE_STICK": ["none"],
+    },
+}
+MOUSE_STICKS = ("right", "left", "none")
+
 KEY_HELP = """\
-  F12 or Ctrl+\\  start / stop sending the keyboard (Ctrl+C quits either way)
+  F12 or Ctrl+\\  start / stop sending keyboard and mouse (Ctrl+C quits either way)
   Ctrl+1 ... 9   choose which controller the keyboard plays
-  W A S D        left stick          arrow keys   right stick
+  W A S D        left stick          arrow keys   right stick, as does the mouse
   L  K  I  J     A  B  X  Y          Space        B
   Q  E           L  R                1  3         ZL  ZR
   T F G H        d-pad               X  M         press left / right stick
@@ -93,6 +135,12 @@ SONY_NAMES = {
     "key:314": "Share", "key:315": "Options", "key:316": "PS",
     "key:317": "L3", "key:318": "R3", "abs:2+": "L2", "abs:5+": "R2",
 }
+MOUSE_NAMES = {
+    f"key:{e.BTN_LEFT}": "Left click", f"key:{e.BTN_RIGHT}": "Right click",
+    f"key:{e.BTN_MIDDLE}": "Middle click", f"key:{e.BTN_SIDE}": "Mouse back",
+    f"key:{e.BTN_EXTRA}": "Mouse forward",
+    f"rel:{e.REL_WHEEL}+": "Wheel up", f"rel:{e.REL_WHEEL}-": "Wheel down",
+}
 MODELS = {
     "054c:05c4": "PS4 controller", "054c:09cc": "PS4 controller",
     "054c:0ba0": "PS4 controller", "054c:0ce6": "PS5 controller",
@@ -113,6 +161,8 @@ def source_label(source: str, profile: str) -> str:
     """What is printed on the control, as far as that can be known."""
     if profile.startswith(f"{SONY:04x}:") and source in SONY_NAMES:
         return SONY_NAMES[source]
+    if source in MOUSE_NAMES:
+        return MOUSE_NAMES[source]
     if source in COMMON_NAMES:
         return COMMON_NAMES[source]
     kind, _, code = source.partition(":")
@@ -130,15 +180,57 @@ def clean_mapping(mapping) -> dict[str, list[str]]:
         return {}
     return {target: [s for s in sources if isinstance(s, str)]
             for target, sources in mapping.items()
-            if (target in BUTTONS or target in STICK_TARGETS) and isinstance(sources, list)}
+            if (target in BUTTONS or target in STICK_TARGETS or target == "MOUSE_STICK") and isinstance(sources, list)}
 
 
 def targets_for(sources, mapping) -> set[str]:
     return {target for target, wanted in mapping.items() if not sources.isdisjoint(wanted)}
 
 
-def keyboard_state(held: set[int], mapping=KEYBOARD_MAPPING):
-    targets = targets_for({f"key:{code}" for code in held}, mapping)
+def mouse_stick(mapping: dict) -> str:
+    chosen = (mapping.get("MOUSE_STICK") or MOUSE_STICKS)[0]
+    return chosen if chosen in MOUSE_STICKS else MOUSE_STICKS[0]
+
+
+class Mouse:
+    """Turns movement into a stick position.
+
+    A stick sets how fast the view turns, so it follows the speed of the mouse
+    over the last moments and centres when the mouse stops.
+    """
+
+    WINDOW = 0.05                       # seconds; longer is smoother but lags
+    FULL = 1500                         # counts per second that push the stick fully
+    # Consoles ignore the first part of a stick's travel. Start beyond that, or
+    # slow aiming would do nothing.
+    START = 0.15
+
+    def __init__(self):
+        self.speed = 1.0
+        self.moves: deque[tuple[float, int, int]] = deque()
+
+    def move(self, dx: int, dy: int, now: float) -> None:
+        self.moves.append((now, dx, dy))
+        while self.moves and self.moves[0][0] < now - self.WINDOW:
+            self.moves.popleft()
+
+    def stick(self, now: float) -> tuple[float, float]:
+        recent = [(dx, dy) for t, dx, dy in self.moves if t >= now - self.WINDOW]
+        x, y = sum(dx for dx, _ in recent), -sum(dy for _, dy in recent)
+        distance = math.hypot(x, y)
+        if not distance:
+            return 0.0, 0.0
+        push = self.START + (1 - self.START) * distance * self.speed / self.WINDOW / self.FULL
+        push = min(push, 1.0)
+        return x / distance * push, y / distance * push
+
+
+def is_mouse(keys: set[int], axes: list[int]) -> bool:
+    return e.BTN_LEFT in keys and {e.REL_X, e.REL_Y} <= set(axes)
+
+
+def keyboard_state(held: set[int], mapping=KEYBOARD_MAPPING, others: set[str] = frozenset()):
+    targets = targets_for({f"key:{code}" for code in held} | others, mapping)
     sticks = [[0, 0], [0, 0]]
     for name in targets & STICK_TARGETS.keys():
         stick, x, y = STICK_TARGETS[name]
@@ -231,12 +323,17 @@ class Inputs:
     """
 
     def __init__(self, capture: bool = False, log=print, slots: int = 1,
-                 on_learned=lambda device, source: None):
+                 on_learned=lambda device, source: None, on_next_layout=lambda: None):
         self.log = log
         self.on_learned = on_learned
+        self.on_next_layout = on_next_layout
         self.slots = slots
         self.lock = threading.RLock()
         self.keyboards: dict[str, evdev.InputDevice] = {}
+        self.mice: dict[str, evdev.InputDevice] = {}
+        self.mouse = Mouse()
+        self.wheel: dict[str, float] = {}   # notch -> when its short press ends
+        self.mice_grabbed = False
         self.pads: dict[str, Gamepad] = {}
         self.mappings: dict[str, dict] = {}
         self.held: set[int] = set()
@@ -305,11 +402,13 @@ class Inputs:
         with self.lock:
             found = []
             if self.keyboards:
-                found.append({"id": KEYBOARD, "name": "Keyboard", "profile": KEYBOARD,
-                              "slots": sorted(self.routes[KEYBOARD]), "mapping": self.keyboard_mapping(),
+                found.append({"id": KEYBOARD, "profile": KEYBOARD,
+                              "name": "Keyboard and mouse" if self.mice else "Keyboard",
+                              "slots": sorted(self.routes[KEYBOARD]),
+                              "mapping": self.keyboard_mapping(),
                               "default": KEYBOARD_MAPPING,
                               # Never what is typed into other windows.
-                              "held": sorted(f"key:{k}" for k in self.held)
+                              "held": sorted({f"key:{k}" for k in self.held} | self._wheel())
                               if self.captured else []})
             for pad in self.pads.values():
                 found.append({"id": pad.id, "name": pad.name, "profile": pad.profile,
@@ -327,7 +426,8 @@ class Inputs:
         self._next_scan = time.monotonic() + 2
         paths = set(evdev.list_devices())
         self._ignored &= paths
-        for path in sorted(paths - self._ignored - self.keyboards.keys() - self.pads.keys()):
+        for path in sorted(paths - self._ignored - self.keyboards.keys()
+                           - self.mice.keys() - self.pads.keys()):
             try:
                 device = evdev.InputDevice(path)
                 keys = set(device.capabilities().get(e.EV_KEY, []))
@@ -341,6 +441,11 @@ class Inputs:
                         device.grab()
                     self.keyboards[path] = device
                     self.log(f"keyboard: {device.name}")
+                elif is_mouse(keys, device.capabilities().get(e.EV_REL, [])):
+                    if self.mice_grabbed:
+                        device.grab()
+                    self.mice[path] = device
+                    self.log(f"mouse: {device.name}")
                 else:
                     device.close()
                     self._ignored.add(path)
@@ -348,19 +453,30 @@ class Inputs:
                 continue                # vanished or not ready; next scan
         self._place_new_pads()
 
+    @staticmethod
+    def _grab(devices, want: bool) -> bool:
+        """Take devices away from the desktop, or give them back."""
+        # Grabbing while a key is down would hide its release from the desktop,
+        # which would then repeat that key forever. The reverse is also true.
+        try:
+            if any(device.active_keys() for device in devices):
+                return False
+            for device in devices:
+                device.grab() if want else device.ungrab()
+        except OSError:
+            pass                        # unplugged; _read() drops it
+        return True
+
     def _apply_capture(self) -> None:
+        # While a key is being learned the mouse stays free, to press "Skip".
+        if self.want_capture != self.mice_grabbed and self._grab(
+                self.mice.values(), self.want_capture):
+            self.mice_grabbed = self.want_capture
+            self.mouse.moves.clear()
         want = self.want_capture or self.learning == KEYBOARD
         if want != self.grabbed:
-            # Grabbing while a key is down would hide its release from the
-            # desktop, which would then repeat that key forever. The reverse is
-            # also true.
-            try:
-                if any(k.active_keys() for k in self.keyboards.values()):
-                    return
-                for keyboard in self.keyboards.values():
-                    keyboard.grab() if want else keyboard.ungrab()
-            except OSError:
-                pass                    # unplugged; _read() drops it
+            if not self._grab(self.keyboards.values(), want):
+                return
             self.grabbed = want
             self.held.clear()
         captured = self.grabbed and self.want_capture
@@ -377,9 +493,26 @@ class Inputs:
         self.held.clear()
         self.on_learned(device, source)
 
+    def _wheel(self) -> set[str]:
+        now = time.monotonic()
+        return {notch for notch, until in self.wheel.items() if now < until}
+
+    def _moved(self, event) -> None:
+        now = time.monotonic()
+        if event.code == e.REL_X:
+            self.mouse.move(event.value, 0, now)
+        elif event.code == e.REL_Y:
+            self.mouse.move(0, event.value, now)
+        elif event.code == e.REL_WHEEL and event.value:
+            self.wheel[f"rel:{e.REL_WHEEL}{'+' if event.value > 0 else '-'}"] = now + 0.08
+
     def _key(self, event) -> None:
+        if event.type == e.EV_REL and self.captured:
+            self._moved(event)
         if event.type != e.EV_KEY or event.value == 2:
             return
+        if self.learning == KEYBOARD and f"key:{event.code}" in MOUSE_NAMES:
+            return                      # it is clicking in the window
         if self.learning == KEYBOARD and self.grabbed:
             if event.value and event.code not in RESERVED_KEYS:
                 self._learned(KEYBOARD, f"key:{event.code}")
@@ -389,6 +522,11 @@ class Inputs:
         if event.value and (event.code == TOGGLE_KEY or
                             event.code == e.KEY_BACKSLASH and self.held & CTRL):
             self.want_capture = not self.captured
+        # Ctrl+Tab for the same reason.
+        if self.captured and event.value and (event.code == LAYOUT_KEY or
+                                              event.code == e.KEY_TAB and self.held & CTRL):
+            self.held.discard(event.code)
+            self.on_next_layout()
         slot = SLOT_KEYS.get(event.code, self.slots)
         if self.captured and event.value and self.held & CTRL and slot < self.slots:
             self.routes[KEYBOARD] = {slot}
@@ -404,6 +542,7 @@ class Inputs:
             if time.monotonic() >= self._next_scan:
                 self._scan()
             devices = {d.fd: (path, d) for path, d in self.keyboards.items()}
+            devices |= {d.fd: (path, d) for path, d in self.mice.items()}
             devices |= {p.device.fd: (path, p) for path, p in self.pads.items()}
         if not devices:
             time.sleep(timeout)
@@ -430,15 +569,21 @@ class Inputs:
             except OSError:
                 self.log("input device unplugged")
                 self.pads.pop(path, None)
-                if self.keyboards.pop(path, None):
+                if self.keyboards.pop(path, None) or self.mice.pop(path, None):
                     self.held.clear()   # its key releases will never arrive
         self._apply_capture()
 
     def state(self, slot: int = 0):
         with self.lock:
             playing = self.captured and slot in self.routes[KEYBOARD] and not self.learning
-            pressed, left, right = keyboard_state(self.held if playing else set(),
-                                                  self.keyboard_mapping())
+            mapping = self.keyboard_mapping()
+            pressed, left, right = keyboard_state(self.held if playing else set(), mapping,
+                                                  self._wheel() if playing else set())
+            aim = self.mouse.stick(time.monotonic()) if playing else (0.0, 0.0)
+            if aim != (0.0, 0.0):
+                stick = mouse_stick(mapping)
+                left, right = (aim if stick == "left" else left,
+                               aim if stick == "right" else right)
             for pad in self.pads.values():
                 if slot not in self.routes.get(pad.id, ()) or self.learning == pad.id:
                     continue
@@ -449,7 +594,8 @@ class Inputs:
             return pressed, left, right
 
     def close(self) -> None:
-        for device in [*self.keyboards.values(), *(p.device for p in self.pads.values())]:
+        for device in [*self.keyboards.values(), *self.mice.values(),
+                       *(p.device for p in self.pads.values())]:
             try:
                 device.close()          # closing also releases a grab
             except OSError:

@@ -10,7 +10,8 @@ and broadcasts every controller that has a gamepad.
 
 Commands: broadcast {slot, on} | route {slot, device} | receive {radio}
           search | auto {on} | hub_off | capture {on} | learn {device} | mappings {mappings}
-Events:   state {...} | log {text} | learned {device, source}
+          mouse {speed}
+Events:   state {...} | log {text} | learned {device, source} | next_layout
 """
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ def log(text: str) -> None:
 class Helper:
     def __init__(self):
         self.inputs = Inputs(log=log, on_learned=lambda device, source: emit(
-            "learned", device=device, source=source))
+            "learned", device=device, source=source),
+            on_next_layout=lambda: emit("next_layout"))
         self.engine = Engine(self.inputs, log, verbose=False)
         self.radios = bluez.all_radios()
         self.receive: str | None = None
@@ -180,6 +182,8 @@ class Helper:
             self.inputs.want_capture = bool(message["on"])
         elif kind == "learn":
             self.inputs.learn(message.get("device"))
+        elif kind == "mouse":
+            self.inputs.mouse.speed = min(10.0, max(0.1, float(message["speed"])))
         elif kind == "mappings":
             self.inputs.set_mappings(message.get("mappings") or {})
 

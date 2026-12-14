@@ -26,7 +26,7 @@ class Part:
     names: tuple[str, ...]              # any of these lights it; the first is reported
     rect: QRectF
     label: str = ""
-    shape: str = "round"                # round, box, stick
+    shape: str = "round"                # round, box, stick, mouse
     colour: str = "#f1f3f6"
     stick: int | None = None            # 0 left, 1 right: the cap follows the stick
 
@@ -150,6 +150,13 @@ def keyboard_parts() -> list[Part]:
     for code, label, x, y in ((103, "▲", 360, 176), (105, "◀", 329, 210),
                               (108, "▼", 360, 210), (106, "▶", 391, 210), (102, "Home", 391, 176)):
         parts.append(Part((f"key:{code}",), QRectF(x, y, 28, 30), label, "box"))
+    x = 8
+    for name, label, width in (("key:272", "Click", 48), ("key:274", "Middle", 52),
+                               ("key:273", "Right", 48), ("rel:8+", "Whl ▲", 46),
+                               ("rel:8-", "Whl ▼", 46), ("key:275", "Bk", 34),
+                               ("key:276", "Fw", 34)):
+        parts.append(Part((name,), QRectF(x, 211, width - 3, 28), label, "mouse"))
+        x += width
     return parts
 
 
@@ -275,6 +282,8 @@ class PadView(QWidget):
             p.setBrush(LIT if lit else PART)
             p.drawEllipse(cap)
             return
+        if part.shape == "mouse":
+            p.setBrush(PART.lighter(130))
         if lit:
             p.setBrush(LIT)
         if part.shape == "round":

@@ -38,8 +38,18 @@ pictures changes just that one. Layouts are kept per controller model in
 `~/.config/kinsman-controller-hub.json`; *Advanced > Save mappings* exports the
 mappings in use. The log is `~/.cache/kinsman-controller-hub.log`.
 
-Keyboard: F12 or Ctrl+backslash sends it to the controller and gets it back.
-Ctrl+1 to Ctrl+9 picks the controller. The default keys are in `inputs.py`.
+### Keyboard and mouse
+
+Press **Play with keyboard and mouse**, or F12. Both then belong to the Switch
+until F12 is pressed again (Ctrl+backslash also works). Moving the mouse moves the
+right stick; **Remap** sets its speed, or the left stick, or nothing.
+
+F11 or Ctrl+Tab switches layout while playing: Automatic, Shooter, Racing,
+Platformer, then your own saved ones. They are starting points, not made for a
+particular game. Ctrl+1 to Ctrl+9 picks the controller.
+
+The Switch sees a stick, not a mouse, so aiming cannot turn faster than the game's
+own limit. Raise the camera sensitivity in the game first, then the mouse speed.
 
 ## How many controllers
 
@@ -78,6 +88,9 @@ dongles. While the hub is on, Bluetooth audio on the laptop is paused.
   pairing mode is found, paired and connected, and a simulated PS4 pad is
   broadcast and reaches the stand-in console.
 - A MacBook Pro recognises it and completes the full Pro Controller setup.
+
+- Keyboard and mouse: virtual devices through the real input path, without a
+  console.
 
 Not yet confirmed: a real Switch or Switch 2, real PS4/PS5/Xbox pads, and button
 input on the Mac.

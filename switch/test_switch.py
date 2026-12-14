@@ -73,6 +73,56 @@ class Inputs(unittest.TestCase):
         pressed, left, right = keyboard_state({e.KEY_L, e.KEY_W, e.KEY_LEFT})
         self.assertEqual((pressed, left, right), ({"A"}, (0, 1), (-1, 0)))
 
+    def test_layouts(self):
+        from inputs import KEYBOARD_LAYOUTS, clean_mapping, mouse_stick
+        for name, layout in KEYBOARD_LAYOUTS.items():
+            self.assertEqual(clean_mapping(layout), layout, name)
+            used = [key for target, keys in layout.items() for key in keys]
+            self.assertEqual(len(used), len(set(used)), f"{name}: no key does two things")
+            self.assertLessEqual({"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "PLUS", "MINUS",
+                                  "HOME", "LSTICK_LEFT"}, set(layout), name)
+        self.assertEqual([mouse_stick(m) for m in ({}, {"MOUSE_STICK": ["left"]},
+                                                   {"MOUSE_STICK": ["bad"]})],
+                         ["right", "left", "right"])
+
+    def test_mouse(self):
+        from evdev import ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import Inputs as Shared, Mouse, is_mouse
+        self.assertTrue(is_mouse({e.BTN_LEFT}, [e.REL_X, e.REL_Y]))
+        self.assertFalse(is_mouse({e.BTN_LEFT}, []))        # a touchpad
+        mouse = Mouse()
+        mouse.move(1, 0, 10.0)
+        x, y = mouse.stick(10.0)
+        self.assertTrue(0.15 < x < 0.2 and not y, "slow movement gets past the dead zone")
+        mouse.move(0, -1000, 10.01)
+        x, y = mouse.stick(10.01)
+        self.assertTrue(y > 0.99 and x * x + y * y < 1.0001, "up, and no further than full")
+        self.assertEqual(mouse.stick(10.1), (0.0, 0.0), "centres when it stops")
+
+        shared = Shared(log=lambda text: None)
+
+        def event(kind, code, value):
+            shared._key(NS(type=kind, code=code, value=value))
+
+        event(e.EV_REL, e.REL_X, 50)
+        self.assertEqual(shared.state()[2], (0, 0), "belongs to the desktop")
+        shared.captured = shared.want_capture = True
+        for kind, code, value in ((e.EV_REL, e.REL_X, 50), (e.EV_KEY, e.BTN_LEFT, 1)):
+            event(kind, code, value)
+        pressed, left, right = shared.state()
+        self.assertEqual((pressed, left), ({"ZR"}, (0, 0)))
+        self.assertGreater(right[0], 0.5)
+        shared.set_mappings({"keyboard": {"A": ["rel:8+"], "MOUSE_STICK": ["left"]}})
+        event(e.EV_REL, e.REL_WHEEL, 1)
+        pressed, left, right = shared.state()
+        self.assertEqual((pressed, right), ({"A"}, (0, 0)))
+        self.assertGreater(left[0], 0.5)
+        asked = []
+        shared.on_next_layout = lambda: asked.append(1)
+        event(e.EV_KEY, e.KEY_F11, 1)
+        self.assertEqual(asked, [1])
+
     def test_slots(self):
         from evdev import ecodes as e
         from types import SimpleNamespace as NS
