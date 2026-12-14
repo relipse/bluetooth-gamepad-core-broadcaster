@@ -370,6 +370,10 @@ class Adapter:
 
 def is_gamepad(device: dict) -> bool:
     """Whether a BlueZ device is a joystick or gamepad, going by its class."""
+    # Adapters that plug into a console announce themselves as gamepads, but
+    # they are looking for controllers just as we are.
+    if "adapter" in str(device.get("Name", "")).lower():
+        return False
     device_class = int(device.get("Class", 0))
     return ((device_class >> 8) & 0x1F == 5 and (device_class >> 2) & 0xF in (1, 2)
             or device.get("Icon") == "input-gaming" or device.get("Appearance") == 0x03C4)
@@ -519,6 +523,8 @@ class Receiver(Adapter):
             self._props(path).Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
             remote.Connect(timeout=20)
         except dbus.DBusException as exc:
+            if exc.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownMethod":
+                return log(f"{name} went away")     # BlueZ dropped the device
             # Usually it has connected by itself meanwhile. If not, it can be
             # woken with its own button, now that it is paired.
             log(f"connecting {name}: {exc.get_dbus_message()}")

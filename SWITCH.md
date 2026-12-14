@@ -97,6 +97,8 @@ input on the Mac.
 
 # Findings
 
+- An 8BitDo USB Adapter 2 shows up as a gamepad in a search but did not answer
+  pairing. It is a receiver for controllers, so the hub ignores it.
 - Blueman switches every radio off a few seconds after the Bluetooth service
   restarts, if one was slow to come up. Pairing at that moment is lost, so the
   hub waits for the radios to stay on before it searches.

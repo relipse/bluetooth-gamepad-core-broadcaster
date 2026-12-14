@@ -63,6 +63,15 @@ class Protocol(unittest.TestCase):
         self.assertEqual(unpack12(pack12(0xABC, 0x123)), (0xABC, 0x123))
 
 
+class Finding(unittest.TestCase):
+    def test_is_gamepad(self):
+        from bluez import is_gamepad
+        for name, device_class, expected in (
+                ("Wireless Controller", 0x002508, True), ("Pro Controller", 0x002508, True),
+                ("8BitDo USB Adapter 2", 0x002508, False), ("Laptop", 0x38010C, False)):
+            self.assertEqual(is_gamepad({"Name": name, "Class": device_class}), expected, name)
+
+
 class Inputs(unittest.TestCase):
     def test_keyboard(self):
         from evdev import ecodes as e
