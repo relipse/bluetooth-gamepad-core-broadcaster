@@ -560,7 +560,7 @@ class RouteCard(QFrame):
 
 
 class SpareCard(QFrame):
-    """A controller that is connected, with no radio left to play through."""
+    """A connected controller that cannot play: no radio is left, or it gives no input."""
 
     def __init__(self, hub: "Hub"):
         super().__init__()
@@ -568,7 +568,8 @@ class SpareCard(QFrame):
         self.text = QLabel(wordWrap=True)
         self.use = QPushButton("Use the new dongle now", objectName="go")
         self.use.setProperty("on", "false")
-        self.use.clicked.connect(lambda: hub.send("use_radios"))
+        self.command: tuple[str, dict] = ("use_radios", {})
+        self.use.clicked.connect(lambda: hub.send(self.command[0], **self.command[1]))
         row = QHBoxLayout()
         row.addWidget(self.text, 1)
         row.addWidget(self.use)
@@ -579,9 +580,19 @@ class SpareCard(QFrame):
 
     def show_state(self, device: dict, state: dict) -> None:
         show_device(self.view, device)
-        self.use.setVisible(bool(state.get("unused")))
+        problem = device.get("problem")
+        self.use.setVisible(bool(problem or state.get("unused")))
         self.use.setEnabled(not state["busy"])
+        self.use.setText("Reconnect it" if problem else "Use the new dongle now")
+        self.command = ("replug", {"usb": problem}) if problem else ("use_radios", {})
         name = html.escape(device["name"])
+        if problem:
+            self.text.setText(
+                f"<b>{name} is plugged in, but sends no buttons.</b> Press its Home or PS button. "
+                "If it has a mode switch, set it to wired, X-input or Switch, not Bluetooth. Then "
+                "click Reconnect it. To play without the cable, unplug it and pair it under Find "
+                "controllers.")
+            return
         if state.get("unused"):
             self.text.setText(
                 f"<b>New dongle found for {name}.</b> Using it restarts the hub: everyone's "
@@ -1319,6 +1330,7 @@ class Hub(QMainWindow):
         waiting = [d for d in state["devices"] if d["kind"] == "pad" and not d["slots"]]
         if not state["outputs"]:
             waiting = []                # the message above says what is wrong
+        waiting += state.get("dead", [])
         while len(self.spares) < len(waiting):
             card = SpareCard(self)
             self.tabs.insertTab(len(self.cards) + len(self.spares), card, dot("#d7263d"), "")

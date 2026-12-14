@@ -138,7 +138,84 @@ class Update(unittest.TestCase):
             self.assertEqual(list(out.iterdir()), [], "nothing damaged is left behind")
 
 
+class Wired(unittest.TestCase):
+    def test_dead_controller(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import wired
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def usb(name, vendor, product, text, interface=("03", "00", "00")):
+                part = root / "bus/usb/devices" / name / f"{name}:1.0"
+                part.mkdir(parents=True)
+                for file, value in (("idVendor", vendor), ("idProduct", product), ("devnum", "5"),
+                                    ("product", text), ("authorized", "1")):
+                    (part.parent / file).write_text(value)
+                for file, value in zip(("Class", "SubClass", "Protocol"), interface):
+                    (part / f"bInterface{file}").write_text(value)
+                return part
+            usb("1-1", "046d", "c52b", "USB Receiver")
+            pad = usb("1-2", "0e6f", "0001", "Afterglow", ("ff", "5d", "01"))
+            sony = usb("1-3", "054c", "09cc", "Wireless Controller") / "0003:054C:09CC.0001"
+            sony.mkdir()
+            (sony / "report_descriptor").write_bytes(b"\x05\x01\x09\x05")
+            (root / "bus/usb/drivers/xpad").mkdir(parents=True)
+            (root / "bus/hid").mkdir(parents=True)
+            (root / "class/input").mkdir(parents=True)
+            lines, loaded = [], []
+            check = wired.Wired(lines.append, root, loaded.append)
+            with mock.patch("wired.time") as clock:
+                clock.monotonic.return_value = 100.0
+                self.assertEqual(check.check({}, set()), [], "given time to start")
+                clock.monotonic.return_value = 105.0
+                self.assertEqual([d["problem"] for d in check.check({}, set())], ["1-2", "1-3"])
+                self.assertEqual((root / "bus/usb/drivers/xpad/new_id").read_text(), "0e6f 0001")
+                self.assertEqual((root / "bus/hid/drivers_probe").read_text(), sony.name)
+                self.assertIn("hid_playstation", loaded)
+                loaded.clear()
+                (pad / "input/event7").mkdir(parents=True)
+                (root / "class/input/event7").symlink_to(pad / "input/event7")
+                working = {"/dev/input/event7": ("0e6f:0001", False)}
+                self.assertEqual([d["problem"] for d in check.check(working, set())], ["1-3"])
+                self.assertEqual(loaded, [], "tried only once")
+                working["/dev/input/event8"] = ("054c:09cc", True)
+                self.assertEqual(check.check(working, set()), [], "it plays by Bluetooth")
+                check.replug("../../x")
+                check.replug("1-3")
+                self.assertEqual((sony.parents[1] / "authorized").read_text(), "1")
+                self.assertEqual([d["problem"] for d in check.check({}, set())], ["1-2"],
+                                 "the other is given time again")
+
+
 class Inputs(unittest.TestCase):
+    def test_found_again(self):
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        import inputs
+        from evdev import AbsInfo, ecodes as e
+        axis = AbsInfo(0, -9, 9, 0, 0, 0)
+
+        def device(path, keys):
+            return NS(path=path, name="Pad", uniq="0001", phys=f"usb-{path}", close=lambda: None,
+                      info=NS(vendor=0x0079, product=6, bustype=3), active_keys=lambda: [],
+                      capabilities=lambda: {e.EV_KEY: keys, e.EV_ABS: [(e.ABS_X, axis)]})
+        there = {"a": device("a", []), "b": device("b", [e.BTN_TRIGGER + 1])}
+        made = {"a": 1, "b": 1, "c": 1}
+        shared = inputs.Inputs(log=lambda text: None, slots=3)
+        with (mock.patch.object(inputs.evdev, "list_devices", lambda: list(there), create=True),
+              mock.patch.object(inputs.evdev, "InputDevice", there.get),
+              mock.patch.object(inputs.Inputs, "_made", made.get)):
+            shared._scan()
+            self.assertEqual(list(shared.pads), ["b"])
+            there["a"], made["a"] = device("a", [e.BTN_SOUTH]), 2     # the number is used again
+            there["c"] = device("c", [e.BTN_SOUTH])
+            shared._scan()
+        self.assertEqual(set(shared.pads), {"a", "b", "c"})
+        slots = [shared.routes[pad.id] for pad in shared.pads.values()]
+        self.assertEqual(sorted(slots, key=min), [{0}, {1}, {2}], "same serial, own players")
+
     def test_touchpad(self):
         from evdev import AbsInfo, ecodes as e
         from types import SimpleNamespace as NS

@@ -118,6 +118,10 @@ controller can change from one to the other while on. A controller with its own 
 switch (8BitDo, for example) in Bluetooth mode uses the cable only for charging: pair
 it under **Find controllers**, or switch it to its wired mode.
 
+A controller that is plugged in but sends no buttons gets a tab with a red light. The
+hub tries to start it by itself; **Reconnect it** does what pulling the cable out and in
+does. With no tab at all, the computer does not see it: the cable may only charge.
+
 ## How many controllers
 
 One for each Bluetooth radio, with no limit in the program (a Switch accepts 8): a

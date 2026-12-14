@@ -12,7 +12,7 @@ chmod 755 "$root"
 app=$root/usr/share/kinsman-controller-hub
 install -d "$app" "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" \
     "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/doc/kinsman-controller-hub" "$out"
-for file in about app bluez dongle engine helper hidp inputs padview procon switch_controller update version; do
+for file in about app bluez dongle engine helper hidp inputs padview procon switch_controller update version wired; do
     install -m 644 "$here/$file.py" "$app/"
 done
 install -m 644 "$here/sdp.xml" "$here/icon.svg" "$here/dongle.png" \

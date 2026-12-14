@@ -9,7 +9,7 @@ With `auto` on, which it is at first, it looks for wireless gamepads by itself
 and broadcasts every controller that has a gamepad.
 
 Commands: broadcast {slot, on} | route {slot, device, mouse} | receive {radio} | share {on}
-          search | auto {on} | hub_off | use_radios | capture {on} | learn {device} | mappings {mappings}
+          search | auto {on} | hub_off | use_radios | replug {usb} | capture {on} | learn {device} | mappings {mappings}
           mouse {speed}
 Events:   state {...} | log {text} | learned {device, source} | next_layout {slot}
 """
@@ -28,6 +28,7 @@ import traceback
 import bluez
 import dongle
 import hidp
+import wired
 from engine import Engine
 from inputs import Inputs
 
@@ -76,6 +77,8 @@ class Helper:
         self.jobs: queue.Queue = queue.Queue()
         self.next_radio_check = 0.0
         self.refused = hidp.Refused()
+        self.wired = wired.Wired(log)
+        self.dead: list[dict] = []      # controllers on a cable that give no input
         self.unused = 0                 # radios plugged in during a game, not in use yet
         self.closing = False
 
@@ -154,6 +157,7 @@ class Helper:
         """Take in a dongle plugged in since the start, or plugged in again."""
         for _ in self.refused.retry():
             log("a controller switched between cable and Bluetooth")
+        self.dead = self.wired.check(*self.inputs.working())
         self.dongles = dongle.find()
         radios = bluez.radios()
         plugs = {r["address"]: r["plug"] for r in self.radios}
@@ -203,6 +207,9 @@ class Helper:
                            lambda: self.broadcast(slot, on)))
         elif kind == "search":
             self.jobs.put(("Getting ready", self.search))
+        elif kind == "replug":
+            self.jobs.put(("Reconnecting the controller",
+                           lambda: self.wired.replug(str(message["usb"]))))
         elif kind == "use_radios":
             self.jobs.put(("Adding the new dongle", self.use_radios))
         elif kind == "auto":
@@ -266,7 +273,7 @@ class Helper:
                 "nearby": sorted(receiver.found.copy().values(), key=lambda d: d["name"])
                 if receiver else [],
                 "radios": self.radios, "dongles": self.dongles, "receive": self.receive, "share": self.share,
-                "outputs": outputs, "unused": self.unused,
+                "outputs": outputs, "unused": self.unused, "dead": self.dead,
                 "devices": self.inputs.devices(), "captured": self.inputs.captured}
 
     def run(self) -> None:

@@ -20,6 +20,7 @@ id, so every PS4 controller shares one, or for keys the controller they play
 from __future__ import annotations
 
 import math
+import os
 import select
 import threading
 import time
@@ -368,7 +369,8 @@ def is_gamepad(keys: set[int], axes: list) -> bool:
         return True
     # A left Joy-Con has only a d-pad; a generic pad has numbered buttons, as do
     # some mice and tablets, which lack the stick.
-    return bool({e.BTN_DPAD_UP, e.BTN_TRIGGER} & keys) and e.ABS_X in dict(axes)
+    return (bool({e.BTN_DPAD_UP, *range(e.BTN_TRIGGER, e.BTN_DIGI)} & keys)
+            and not {e.ABS_X, e.ABS_HAT0X}.isdisjoint(dict(axes)))
 
 
 class Gamepad:
@@ -523,7 +525,7 @@ class Inputs:
         self._before_learning: set[str] = set()
         self._escapes: deque[float] = deque(maxlen=ESCAPE_TIMES)
         self.quit = False
-        self._ignored: set[str] = set()
+        self._ignored: dict[str, int] = {}  # path -> when made, as paths are used again
         self._next_scan = 0.0
 
     # -- configuration ------------------------------------------------------
@@ -645,20 +647,39 @@ class Inputs:
 
     # -- reading ------------------------------------------------------------
 
+    @staticmethod
+    def _made(path: str) -> int:
+        try:
+            return os.stat(path).st_ctime_ns
+        except OSError:
+            return 0
+
+    def working(self) -> tuple[dict[str, tuple[str, bool]], set[str]]:
+        """For wired.py: gamepads by path with their USB id and whether they are on
+        Bluetooth, and the paths of keyboards and mice."""
+        with self.lock:
+            return ({path: (pad.profile, pad.device.info.bustype == e.BUS_BLUETOOTH)
+                     for path, pad in self.pads.items()},
+                    {path for desk in self.desks.values() for path in desk.nodes})
+
     def _scan(self) -> None:
         self._next_scan = time.monotonic() + 2
         paths = set(evdev.list_devices())
-        self._ignored &= paths
+        self._ignored = {path: made for path, made in self._ignored.items()
+                         if path in paths and made == self._made(path)}
         known = self.pads.keys() | {path for desk in self.desks.values() for path in desk.nodes}
         known |= {pad.touch.path for pad in self.pads.values() if pad.touch}
         touchpads = []
-        for path in sorted(paths - self._ignored - known):
+        for path in sorted(paths - self._ignored.keys() - known):
             try:
                 device = evdev.InputDevice(path)
                 capabilities = device.capabilities()
                 keys = set(capabilities.get(e.EV_KEY, []))
                 if is_gamepad(keys, capabilities.get(e.EV_ABS, [])):
                     pad = Gamepad(device)
+                    if any(other.id == pad.id for other in self.pads.values()):
+                        # Cheap ones of one make all carry the same serial number.
+                        pad.id += f"/{device.phys or path}"
                     pad.mapping = self.mappings.get(pad.profile) or pad.default_mapping
                     self.pads[path] = pad
                     self.log(f"gamepad: {pad.name} "
@@ -670,14 +691,17 @@ class Inputs:
                     self._add_desk(device, kind)
                 else:
                     device.close()
-                    self._ignored.add(path)
+                    self._ignored[path] = self._made(path)
             except OSError:
                 continue                # vanished or not ready; next scan
         for device in touchpads:
             pad = next((p for p in self.pads.values() if device.uniq and not p.touch
                         and p.device.uniq == device.uniq), None)
             if pad:
-                pad.add_touch(device)
+                try:
+                    pad.add_touch(device)
+                except OSError:
+                    pad.drop_touch()
             else:
                 device.close()          # its controller may follow; next scan
         self._place_new_pads()
