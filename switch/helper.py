@@ -8,10 +8,10 @@ window that started it.
 With `auto` on, which it is at first, it looks for wireless gamepads by itself
 and broadcasts every controller that has a gamepad.
 
-Commands: broadcast {slot, on} | route {slot, device} | receive {radio}
+Commands: broadcast {slot, on} | route {slot, device, mouse} | receive {radio} | share {on}
           search | auto {on} | hub_off | capture {on} | learn {device} | mappings {mappings}
           mouse {speed}
-Events:   state {...} | log {text} | learned {device, source} | next_layout
+Events:   state {...} | log {text} | learned {device, source} | next_layout {slot}
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import time
 
 import bluez
 from engine import Engine
-from inputs import KEYBOARD, Inputs
+from inputs import Inputs
 
 _write_lock = threading.Lock()
 
@@ -45,9 +45,10 @@ class Helper:
     def __init__(self):
         self.inputs = Inputs(log=log, on_learned=lambda device, source: emit(
             "learned", device=device, source=source),
-            on_next_layout=lambda: emit("next_layout"))
+            on_next_layout=lambda slot: emit("next_layout", slot=slot))
         self.engine = Engine(self.inputs, log, verbose=False)
         self.radios = bluez.all_radios()
+        self.share = True               # the receiving radio broadcasts as well
         self.receive: str | None = None
         self.receive_chosen = False     # by the user, so leave it alone
         self.choose_receiver()
@@ -62,14 +63,17 @@ class Helper:
         self.closing = False
 
     def choose_receiver(self) -> None:
-        """With two or more radios, keep a built-in one for wireless gamepads."""
+        """Receive wireless gamepads on a built-in radio, if there is one.
+
+        A radio that cannot be shared is only spared when there are others.
+        """
         if not self.receive_chosen:
             spare = [r["address"] for r in self.radios if not r["dongle"]] or [
                 r["address"] for r in self.radios]
-            self.receive = spare[-1] if len(self.radios) > 1 else None
+            self.receive = spare[-1] if len(self.radios) > (0 if self.share else 1) else None
 
     def senders(self) -> list[dict]:
-        return [r for r in self.radios if r["address"] != self.receive]
+        return [r for r in self.radios if self.share or r["address"] != self.receive]
 
     def receiver(self) -> dict | None:
         return next((r for r in self.radios if r["address"] == self.receive), None)
@@ -119,7 +123,7 @@ class Helper:
         """Do what the user would otherwise click."""
         if not self.auto or self.busy or not self.jobs.empty():
             return
-        with_pad = {slot for device in self.inputs.devices() if device["id"] != KEYBOARD
+        with_pad = {slot for device in self.inputs.devices() if device["kind"] == "pad"
                     for slot in device["slots"]}
         if not self.hub:
             if not self.error and self.senders() and (self.receiver() or with_pad):
@@ -156,6 +160,12 @@ class Helper:
         self.receive, self.receive_chosen = address, True
         self.inputs.set_slots(len(self.senders()))
 
+    def set_share(self, on: bool) -> None:
+        self.hub_off()
+        self.share = on
+        self.choose_receiver()
+        self.inputs.set_slots(len(self.senders()))
+
     # -- commands ------------------------------------------------------------
 
     def command(self, message: dict) -> None:
@@ -176,14 +186,17 @@ class Helper:
         elif kind == "receive":
             address = message.get("radio")
             self.jobs.put(("Changing radios", lambda: self.set_receiver(address)))
+        elif kind == "share":
+            on = bool(message["on"])
+            self.jobs.put(("Changing radios", lambda: self.set_share(on)))
         elif kind == "route":
-            self.inputs.route(int(message["slot"]), message.get("device"))
+            self.inputs.route(int(message["slot"]), message.get("device"), message.get("mouse"))
         elif kind == "capture":
             self.inputs.want_capture = bool(message["on"])
         elif kind == "learn":
             self.inputs.learn(message.get("device"))
         elif kind == "mouse":
-            self.inputs.mouse.speed = min(10.0, max(0.1, float(message["speed"])))
+            self.inputs.mouse_speed = min(10.0, max(0.1, float(message["speed"])))
         elif kind == "mappings":
             self.inputs.set_mappings(message.get("mappings") or {})
 
@@ -206,14 +219,15 @@ class Helper:
                 "radio": radio["label"], "on": bool(server and server.enabled),
                 "state": server.state if server else "off",
                 "host": server.host if server else "",
-                "pressed": sorted(pressed),
+                "pressed": sorted(pressed), "keys": self.inputs.keys_on(slot),
                 "left": [round(v, 1) for v in left], "right": [round(v, 1) for v in right],
             })
         return {"hub": self.hub, "busy": self.busy, "auto": self.auto, "error": self.error,
                 "searching": bool(receiver and receiver.searching),
                 "nearby": sorted(receiver.found.copy().values(), key=lambda d: d["name"])
                 if receiver else [],
-                "radios": self.radios, "receive": self.receive, "outputs": outputs,
+                "radios": self.radios, "receive": self.receive, "share": self.share,
+                "outputs": outputs,
                 "devices": self.inputs.devices(), "captured": self.inputs.captured}
 
     def run(self) -> None:

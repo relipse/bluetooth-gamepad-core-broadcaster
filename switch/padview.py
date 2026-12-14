@@ -162,7 +162,7 @@ def keyboard_parts() -> list[Part]:
 
 def family(profile: str, name: str = "") -> str:
     vendor = profile.split(":")[0]
-    if profile == "keyboard":
+    if profile.startswith("keyboard"):
         return "keyboard"
     if vendor == "045e" or "box" in name.lower():
         return "xbox"
@@ -204,7 +204,7 @@ class PadView(QWidget):
         self.parts: list[Part] = []
         self.set_kind(kind)
         self.setMouseTracking(clickable)
-        self.setMinimumSize(220, 140)
+        self.setMinimumSize(170, 108)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def sizeHint(self) -> QSize:

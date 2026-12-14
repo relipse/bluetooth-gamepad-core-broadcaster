@@ -1,14 +1,18 @@
 """Read this laptop's keyboards, mice and gamepads through evdev, and remap them.
 
-Gamepads are always live. The keyboard and mouse count as one device and are only
-sent to the console while captured (F12). Capturing takes them away from the
+Gamepads are always live. Keyboards and mice are only sent to the console while
+captured (F12). Capturing takes the ones that play a controller away from the
 desktop, so that steering does not also type into whatever window is focused.
+
+Each can be routed to a controller of its own. Those that are not go together
+under the id "keyboard".
 
 A physical control is named by a string, its "source": "key:304" is a key or
 button, "abs:16-" an axis pushed negative. A mapping is {target: [sources]},
 where a target is a Pro Controller button or, for the keyboard, a stick
-direction. "MOUSE_STICK" in a keyboard mapping says which stick the mouse moves. Mappings belong to a profile: "keyboard", or a gamepad model's USB
-id, so every PS4 controller shares one.
+direction. "MOUSE_STICK" in a keyboard mapping says which stick the mouse moves. Mappings belong to a profile: a gamepad model's USB
+id, so every PS4 controller shares one, or for keys the controller they play
+("keyboard", "keyboard:2"), so two players can share one keyboard.
 """
 
 from __future__ import annotations
@@ -92,6 +96,22 @@ KEYBOARD_LAYOUTS = {
         "L": _keys(e.KEY_Q), "R": _keys(e.KEY_W), "ZL": _keys(e.KEY_1), "ZR": _keys(e.KEY_2),
         "UP": _keys(e.KEY_T), "DOWN": _keys(e.KEY_G),
         "LEFT": _keys(e.KEY_F), "RIGHT": _keys(e.KEY_H),
+        "MOUSE_STICK": ["none"],
+    },
+    # These two share no keys, so two players can use one keyboard.
+    "Two players: left half": {
+        **{f"LSTICK_{way}": _keys(key) for way, key in WASD.items()},
+        "B": _keys(e.KEY_G), "A": _keys(e.KEY_H), "Y": _keys(e.KEY_F), "X": _keys(e.KEY_T),
+        "L": _keys(e.KEY_Q), "R": _keys(e.KEY_E), "ZL": _keys(e.KEY_1), "ZR": _keys(e.KEY_SPACE),
+        "PLUS": _keys(e.KEY_TAB), "MINUS": _keys(e.KEY_GRAVE), "HOME": _keys(e.KEY_ESC),
+        "MOUSE_STICK": ["none"],
+    },
+    "Two players: right half": {
+        **{f"LSTICK_{way}": _keys(key) for way, key in ARROWS.items()},
+        "B": _keys(e.KEY_K), "A": _keys(e.KEY_L), "Y": _keys(e.KEY_J), "X": _keys(e.KEY_I),
+        "L": _keys(e.KEY_U), "R": _keys(e.KEY_O), "ZL": _keys(e.KEY_7),
+        "ZR": _keys(e.KEY_RIGHTSHIFT), "PLUS": _keys(e.KEY_ENTER),
+        "MINUS": _keys(e.KEY_BACKSPACE), "HOME": _keys(e.KEY_HOME),
         "MOUSE_STICK": ["none"],
     },
 }
@@ -206,7 +226,6 @@ class Mouse:
     START = 0.15
 
     def __init__(self):
-        self.speed = 1.0
         self.moves: deque[tuple[float, int, int]] = deque()
 
     def move(self, dx: int, dy: int, now: float) -> None:
@@ -214,13 +233,13 @@ class Mouse:
         while self.moves and self.moves[0][0] < now - self.WINDOW:
             self.moves.popleft()
 
-    def stick(self, now: float) -> tuple[float, float]:
+    def stick(self, now: float, speed: float = 1.0) -> tuple[float, float]:
         recent = [(dx, dy) for t, dx, dy in self.moves if t >= now - self.WINDOW]
         x, y = sum(dx for dx, _ in recent), -sum(dy for _, dy in recent)
         distance = math.hypot(x, y)
         if not distance:
             return 0.0, 0.0
-        push = self.START + (1 - self.START) * distance * self.speed / self.WINDOW / self.FULL
+        push = self.START + (1 - self.START) * distance * speed / self.WINDOW / self.FULL
         push = min(push, 1.0)
         return x / distance * push, y / distance * push
 
@@ -229,8 +248,66 @@ def is_mouse(keys: set[int], axes: list[int]) -> bool:
     return e.BTN_LEFT in keys and {e.REL_X, e.REL_Y} <= set(axes)
 
 
-def keyboard_state(held: set[int], mapping=KEYBOARD_MAPPING, others: set[str] = frozenset()):
-    targets = targets_for({f"key:{code}" for code in held} | others, mapping)
+def key_profile(slot: int) -> str:
+    """Where the key mapping of a controller is kept."""
+    return KEYBOARD if slot == 0 else f"{KEYBOARD}:{slot + 1}"
+
+
+class Desk:
+    """One physical keyboard or mouse, which may show up as several devices."""
+
+    def __init__(self, device_id: str, kind: str, name: str):
+        self.id, self.kind, self.name = device_id, kind, name
+        self.nodes: dict[str, evdev.InputDevice] = {}
+        self.grabbed = False            # taken away from the desktop
+        self.held: set[int] = set()
+        self.wheel: dict[str, float] = {}   # notch -> when its short press ends
+        self.mouse = Mouse()
+
+    @staticmethod
+    def identify(device: evdev.InputDevice, kind: str) -> tuple[str, str]:
+        """An id that survives unplugging, and a name."""
+        # The parts of one USB device differ only in what follows "/input".
+        where = device.uniq or device.phys.split("/input")[0] or device.path
+        built_in = device.info.bustype == e.BUS_I8042
+        return f"{kind}/{where.lower()}", f"Built-in {kind}" if built_in else device.name
+
+    def grab(self, want: bool) -> bool:
+        # Grabbing while a key is down would hide its release from the desktop,
+        # which would then repeat that key forever. The reverse is also true.
+        try:
+            if any(node.active_keys() for node in self.nodes.values()):
+                return False
+            for node in self.nodes.values():
+                node.grab() if want else node.ungrab()
+        except OSError:
+            pass                        # unplugged; _read() drops it
+        self.grabbed = want
+        self.clear()
+        return True
+
+    def clear(self) -> None:
+        self.held.clear()
+        self.wheel.clear()
+        self.mouse.moves.clear()
+
+    def moved(self, event) -> None:
+        now = time.monotonic()
+        if event.code == e.REL_X:
+            self.mouse.move(event.value, 0, now)
+        elif event.code == e.REL_Y:
+            self.mouse.move(0, event.value, now)
+        elif event.code == e.REL_WHEEL and event.value:
+            self.wheel[f"rel:{e.REL_WHEEL}{'+' if event.value > 0 else '-'}"] = now + 0.08
+
+    def sources(self) -> set[str]:
+        now = time.monotonic()
+        return {f"key:{k}" for k in self.held} | {
+            notch for notch, until in self.wheel.items() if now < until}
+
+
+def keyboard_state(held: set[str], mapping=KEYBOARD_MAPPING):
+    targets = targets_for(held, mapping)
     sticks = [[0, 0], [0, 0]]
     for name in targets & STICK_TARGETS.keys():
         stick, x, y = STICK_TARGETS[name]
@@ -254,7 +331,7 @@ class Gamepad:
         self.profile = f"{device.info.vendor:04x}:{device.info.product:04x}"
         self.name = MODELS.get(self.profile, device.name)
         # The same pad keeps this when it sleeps and comes back.
-        self.id = f"{self.profile}/{device.uniq or device.phys or device.path}"
+        self.id = f"{self.profile}/{device.uniq.lower() or device.phys or device.path}"
         self.info = dict(device.capabilities().get(e.EV_ABS, []))
         self.keys = set(device.active_keys())
         self.axes = {code: info.value for code, info in self.info.items()}
@@ -317,31 +394,26 @@ class Gamepad:
 
 
 class Inputs:
-    """Shares keyboards and gamepads out between `slots` controllers.
+    """Shares keyboards, mice and gamepads out between `slots` controllers.
 
     One thread calls poll(); any other may call the rest.
     """
 
     def __init__(self, capture: bool = False, log=print, slots: int = 1,
-                 on_learned=lambda device, source: None, on_next_layout=lambda: None):
+                 on_learned=lambda device, source: None, on_next_layout=lambda slot: None):
         self.log = log
         self.on_learned = on_learned
         self.on_next_layout = on_next_layout
         self.slots = slots
         self.lock = threading.RLock()
-        self.keyboards: dict[str, evdev.InputDevice] = {}
-        self.mice: dict[str, evdev.InputDevice] = {}
-        self.mouse = Mouse()
-        self.wheel: dict[str, float] = {}   # notch -> when its short press ends
-        self.mice_grabbed = False
+        self.desks: dict[str, Desk] = {}
         self.pads: dict[str, Gamepad] = {}
         self.mappings: dict[str, dict] = {}
-        self.held: set[int] = set()
+        self.mouse_speed = 1.0
         self.routes: dict[str, set[int]] = {KEYBOARD: {0}}   # device -> controllers
         self.placed: set[str] = set()   # gamepads that have been given a place
         self.want_capture = capture
-        self.grabbed = False            # taken away from the desktop
-        self.captured = False           # and being sent to a controller
+        self.captured = False           # keyboards and mice are going to controllers
         self.learning: str | None = None
         self._before_learning: set[str] = set()
         self.quit = False
@@ -356,22 +428,35 @@ class Inputs:
             for device, slots in self.routes.items():
                 self.routes[device] = {slot for slot in slots if slot < self.slots}
 
-    def route(self, slot: int, device: str | None) -> None:
-        """Make one device, or none, play a controller. A device may play several."""
+    def route(self, slot: int, device: str | None, mouse: str | None = None) -> None:
+        """Make one device, or none, play a controller. A device may play several.
+
+        A keyboard can be given a mouse to go with it.
+        """
         with self.lock:
             for slots in self.routes.values():
                 slots.discard(slot)
-            if device is not None:
-                self.routes.setdefault(device, set()).add(slot)
-                self.placed.add(device)
-            self.held.clear()
+            if device == KEYBOARD or device in self.desks:
+                # Keys only stood by for the gamepads there; now they are placed.
+                self.routes[KEYBOARD] -= {
+                    s for pad in self.pads.values() for s in self.routes.get(pad.id, ())}
+            for chosen in (device, mouse):
+                if chosen is not None:
+                    self.routes.setdefault(chosen, set()).add(slot)
+                    self.placed.add(chosen)
+            for desk in self.desks.values():
+                desk.clear()
 
     def _place_new_pads(self) -> None:
         """Give each gamepad nobody has placed the first controller without one."""
         for pad in self.pads.values():
             if pad.id in self.placed:
                 continue
+            # A keyboard or mouse the user put somewhere keeps its controller.
             present = [self.routes.get(p.id, set()) for p in self.pads.values()]
+            present += [self.routes.get(desk.id, set()) for desk in self.desks.values()]
+            if KEYBOARD in self.placed:
+                present.append(self.routes[KEYBOARD])
             free = [s for s in range(self.slots) if not any(s in slots for slots in present)]
             if free:
                 keyboard = set(self.routes[KEYBOARD])
@@ -389,35 +474,62 @@ class Inputs:
         return next((pad for pad in self.pads.values() if pad.id == device), None)
 
     def learn(self, device: str | None) -> None:
-        """Report the next control pressed on a device instead of sending it."""
+        """Report the next control pressed on a device instead of sending it.
+
+        For keyboards and mice, any keyboard will do.
+        """
         with self.lock:
             self.learning = device
             pad = self._pad(device)
             self._before_learning = pad.sources() if pad else set()
 
-    def keyboard_mapping(self) -> dict:
-        return self.mappings.get(KEYBOARD) or KEYBOARD_MAPPING
+    @property
+    def _learning_key(self) -> bool:
+        return self.learning == KEYBOARD or self.learning in self.desks
+
+    def keyboard_mapping(self, slot: int = 0) -> dict:
+        return (self.mappings.get(key_profile(slot)) or self.mappings.get(KEYBOARD)
+                or KEYBOARD_MAPPING)
+
+    def playing(self, desk: Desk) -> set[int]:
+        """The controllers a keyboard or mouse plays."""
+        return self.routes.get(desk.id) or self.routes[KEYBOARD]
+
+    def _desks_on(self, slot: int) -> list[Desk]:
+        return [desk for desk in self.desks.values()
+                if self.captured and desk.grabbed and slot in self.playing(desk)]
+
+    def keys_on(self, slot: int) -> dict:
+        """What the keys do on a controller, and which are down."""
+        with self.lock:
+            # Never what is typed into other windows.
+            held = set().union(*(desk.sources() for desk in self._desks_on(slot)))
+            return {"profile": key_profile(slot), "mapping": self.keyboard_mapping(slot),
+                    "held": sorted(held)}
 
     def devices(self) -> list[dict]:
         with self.lock:
             found = []
-            if self.keyboards:
-                found.append({"id": KEYBOARD, "profile": KEYBOARD,
-                              "name": "Keyboard and mouse" if self.mice else "Keyboard",
-                              "slots": sorted(self.routes[KEYBOARD]),
-                              "mapping": self.keyboard_mapping(),
-                              "default": KEYBOARD_MAPPING,
-                              # Never what is typed into other windows.
-                              "held": sorted({f"key:{k}" for k in self.held} | self._wheel())
-                              if self.captured else []})
             for pad in self.pads.values():
-                found.append({"id": pad.id, "name": pad.name, "profile": pad.profile,
+                found.append({"id": pad.id, "kind": "pad", "name": pad.name,
+                              "profile": pad.profile,
                               "slots": sorted(self.routes.get(pad.id, ())), "mapping": pad.mapping,
                               "default": pad.default_mapping,
                               "sources": pad.available,
                               "held": sorted(pad.sources()),
                               "sticks": [[round(v, 1) for v in stick]
                                          for stick in pad.state()[1:]]})
+            kinds = [desk.kind for desk in self.desks.values()]
+            if kinds:
+                found.append({"id": KEYBOARD, "kind": "keys",
+                              "name": " and ".join(k.capitalize() if i == 0 else k for i, k in
+                                                   enumerate(sorted(set(kinds)))),
+                              "slots": sorted(self.routes[KEYBOARD])})
+            # Only worth telling apart when there are several.
+            if len(kinds) > len(set(kinds)):
+                found += [{"id": desk.id, "kind": desk.kind, "name": desk.name,
+                           "slots": sorted(self.routes.get(desk.id, ()))}
+                          for desk in sorted(self.desks.values(), key=lambda d: (d.kind, d.name))]
             return found
 
     # -- reading ------------------------------------------------------------
@@ -426,26 +538,21 @@ class Inputs:
         self._next_scan = time.monotonic() + 2
         paths = set(evdev.list_devices())
         self._ignored &= paths
-        for path in sorted(paths - self._ignored - self.keyboards.keys()
-                           - self.mice.keys() - self.pads.keys()):
+        known = self.pads.keys() | {path for desk in self.desks.values() for path in desk.nodes}
+        for path in sorted(paths - self._ignored - known):
             try:
                 device = evdev.InputDevice(path)
-                keys = set(device.capabilities().get(e.EV_KEY, []))
-                if is_gamepad(keys, device.capabilities().get(e.EV_ABS, [])):
+                capabilities = device.capabilities()
+                keys = set(capabilities.get(e.EV_KEY, []))
+                if is_gamepad(keys, capabilities.get(e.EV_ABS, [])):
                     pad = Gamepad(device)
                     pad.mapping = self.mappings.get(pad.profile) or pad.default_mapping
                     self.pads[path] = pad
                     self.log(f"gamepad: {pad.name}")
                 elif {e.KEY_A, e.KEY_Z, e.KEY_SPACE} <= keys:
-                    if self.grabbed:
-                        device.grab()
-                    self.keyboards[path] = device
-                    self.log(f"keyboard: {device.name}")
-                elif is_mouse(keys, device.capabilities().get(e.EV_REL, [])):
-                    if self.mice_grabbed:
-                        device.grab()
-                    self.mice[path] = device
-                    self.log(f"mouse: {device.name}")
+                    self._add_desk(device, "keyboard")
+                elif is_mouse(keys, capabilities.get(e.EV_REL, [])):
+                    self._add_desk(device, "mouse")
                 else:
                     device.close()
                     self._ignored.add(path)
@@ -453,97 +560,86 @@ class Inputs:
                 continue                # vanished or not ready; next scan
         self._place_new_pads()
 
-    @staticmethod
-    def _grab(devices, want: bool) -> bool:
-        """Take devices away from the desktop, or give them back."""
-        # Grabbing while a key is down would hide its release from the desktop,
-        # which would then repeat that key forever. The reverse is also true.
-        try:
-            if any(device.active_keys() for device in devices):
-                return False
-            for device in devices:
-                device.grab() if want else device.ungrab()
-        except OSError:
-            pass                        # unplugged; _read() drops it
-        return True
+    def _add_desk(self, device: evdev.InputDevice, kind: str) -> None:
+        device_id, name = Desk.identify(device, kind)
+        desk = self.desks.get(device_id)
+        if desk is None:
+            desk = self.desks[device_id] = Desk(device_id, kind, name)
+            self.log(f"{kind}: {name}")
+        if desk.grabbed:
+            device.grab()
+        desk.nodes[device.path] = device
 
     def _apply_capture(self) -> None:
-        # While a key is being learned the mouse stays free, to press "Skip".
-        if self.want_capture != self.mice_grabbed and self._grab(
-                self.mice.values(), self.want_capture):
-            self.mice_grabbed = self.want_capture
-            self.mouse.moves.clear()
-        want = self.want_capture or self.learning == KEYBOARD
-        if want != self.grabbed:
-            if not self._grab(self.keyboards.values(), want):
-                return
-            self.grabbed = want
-            self.held.clear()
-        captured = self.grabbed and self.want_capture
-        if captured != self.captured:
-            self.captured = captured
-            self.log(f"keyboard -> CONTROLLER {self._keyboard_targets()} (F12 to release)"
-                     if captured else "keyboard -> desktop (F12 to send it to the console)")
+        waiting = False
+        for desk in self.desks.values():
+            # While a key is being learned the mouse stays free, to press "Skip".
+            want = bool(self.want_capture and self.playing(desk)
+                        or self._learning_key and desk.kind == "keyboard")
+            if want != desk.grabbed and not desk.grab(want):
+                waiting = True
+        if waiting:
+            return
+        if self.want_capture and not any(self.playing(desk) for desk in self.desks.values()):
+            self.want_capture = False
+            self.log("no keyboard or mouse has been given a controller to play")
+        if self.want_capture != self.captured:
+            self.captured = self.want_capture
+            if self.captured:
+                slots = set().union(*map(self.playing, self.desks.values()))
+                self.log("keyboard and mouse -> CONTROLLER "
+                         f"{' and '.join(str(s + 1) for s in sorted(slots))} (F12 to release)")
+            else:
+                self.log("keyboard and mouse -> desktop (F12 to send them to the console)")
 
-    def _keyboard_targets(self) -> str:
-        return " and ".join(str(s + 1) for s in sorted(self.routes[KEYBOARD])) or "(none chosen)"
-
-    def _learned(self, device: str, source: str) -> None:
-        self.learning = None
-        self.held.clear()
+    def _learned(self, source: str) -> None:
+        device, self.learning = self.learning, None
+        for desk in self.desks.values():
+            desk.clear()
         self.on_learned(device, source)
 
-    def _wheel(self) -> set[str]:
-        now = time.monotonic()
-        return {notch for notch, until in self.wheel.items() if now < until}
-
-    def _moved(self, event) -> None:
-        now = time.monotonic()
-        if event.code == e.REL_X:
-            self.mouse.move(event.value, 0, now)
-        elif event.code == e.REL_Y:
-            self.mouse.move(0, event.value, now)
-        elif event.code == e.REL_WHEEL and event.value:
-            self.wheel[f"rel:{e.REL_WHEEL}{'+' if event.value > 0 else '-'}"] = now + 0.08
-
-    def _key(self, event) -> None:
+    def _key(self, event, desk: Desk) -> None:
         if event.type == e.EV_REL and self.captured:
-            self._moved(event)
+            desk.moved(event)
         if event.type != e.EV_KEY or event.value == 2:
             return
-        if self.learning == KEYBOARD and f"key:{event.code}" in MOUSE_NAMES:
-            return                      # it is clicking in the window
-        if self.learning == KEYBOARD and self.grabbed:
-            if event.value and event.code not in RESERVED_KEYS:
-                self._learned(KEYBOARD, f"key:{event.code}")
+        if self._learning_key:
+            # A mouse click is meant for the window.
+            if (desk.grabbed and event.value and event.code not in RESERVED_KEYS
+                    and f"key:{event.code}" not in MOUSE_NAMES):
+                self._learned(f"key:{event.code}")
             return
-        (self.held.add if event.value else self.held.discard)(event.code)
+        (desk.held.add if event.value else desk.held.discard)(event.code)
+        if not event.value:
+            return
+        ctrl = bool(desk.held & CTRL)
         # Ctrl+backslash as well, since laptops often put a media function on F12.
-        if event.value and (event.code == TOGGLE_KEY or
-                            event.code == e.KEY_BACKSLASH and self.held & CTRL):
+        if event.code == TOGGLE_KEY or event.code == e.KEY_BACKSLASH and ctrl:
             self.want_capture = not self.captured
+        slots = self.playing(desk)
+        if not (self.captured and desk.grabbed and slots):
+            return
         # Ctrl+Tab for the same reason.
-        if self.captured and event.value and (event.code == LAYOUT_KEY or
-                                              event.code == e.KEY_TAB and self.held & CTRL):
-            self.held.discard(event.code)
-            self.on_next_layout()
+        if event.code == LAYOUT_KEY or event.code == e.KEY_TAB and ctrl:
+            desk.held.discard(event.code)
+            self.on_next_layout(min(slots))
         slot = SLOT_KEYS.get(event.code, self.slots)
-        if self.captured and event.value and self.held & CTRL and slot < self.slots:
-            self.routes[KEYBOARD] = {slot}
-            self.held.clear()           # these keys also have controller meanings
-            self.held.add(e.KEY_LEFTCTRL)
-            self.log(f"keyboard -> CONTROLLER {slot + 1}")
-        if (self.captured and event.code == e.KEY_C and event.value
-                and self.held & CTRL):
+        if ctrl and slot < self.slots:
+            own = desk.id if self.routes.get(desk.id) else KEYBOARD
+            self.routes[own] = {slot}
+            desk.clear()                # these keys also have controller meanings
+            desk.held.add(e.KEY_LEFTCTRL)
+            self.log(f"{desk.name} -> CONTROLLER {slot + 1}")
+        if ctrl and event.code == e.KEY_C:
             self.quit = True
 
     def poll(self, timeout: float = 0.0) -> None:
         with self.lock:
             if time.monotonic() >= self._next_scan:
                 self._scan()
-            devices = {d.fd: (path, d) for path, d in self.keyboards.items()}
-            devices |= {d.fd: (path, d) for path, d in self.mice.items()}
-            devices |= {p.device.fd: (path, p) for path, p in self.pads.items()}
+            devices = {node.fd: (path, node, desk) for desk in self.desks.values()
+                       for path, node in desk.nodes.items()}
+            devices |= {p.device.fd: (path, p.device, p) for path, p in self.pads.items()}
         if not devices:
             time.sleep(timeout)
         ready = select.select(list(devices), [], [], timeout)[0] if devices else []
@@ -552,38 +648,46 @@ class Inputs:
 
     def _read(self, devices: dict, ready: list[int]) -> None:
         for fd in ready:
-            path, source = devices[fd]
+            path, node, owner = devices[fd]
             try:
-                if isinstance(source, Gamepad):
-                    for event in source.device.read():
-                        source.feed(event)
-                    if self.learning == source.id:
-                        held = source.sources()
+                if isinstance(owner, Gamepad):
+                    for event in node.read():
+                        owner.feed(event)
+                    if self.learning == owner.id:
+                        held = owner.sources()
                         fresh = held - self._before_learning
                         self._before_learning &= held
                         if fresh:
-                            self._learned(source.id, min(fresh))
+                            self._learned(min(fresh))
                 else:
-                    for event in source.read():
-                        self._key(event)
+                    for event in node.read():
+                        self._key(event, owner)
             except OSError:
-                self.log("input device unplugged")
-                self.pads.pop(path, None)
-                if self.keyboards.pop(path, None) or self.mice.pop(path, None):
-                    self.held.clear()   # its key releases will never arrive
+                self.log(f"{owner.name} unplugged")
+                if isinstance(owner, Gamepad):
+                    self.pads.pop(path, None)
+                else:
+                    owner.nodes.pop(path, None)
+                    owner.clear()       # its key releases will never arrive
+                    if not owner.nodes:
+                        self.desks.pop(owner.id, None)
         self._apply_capture()
 
     def state(self, slot: int = 0):
         with self.lock:
-            playing = self.captured and slot in self.routes[KEYBOARD] and not self.learning
-            mapping = self.keyboard_mapping()
-            pressed, left, right = keyboard_state(self.held if playing else set(), mapping,
-                                                  self._wheel() if playing else set())
-            aim = self.mouse.stick(time.monotonic()) if playing else (0.0, 0.0)
-            if aim != (0.0, 0.0):
-                stick = mouse_stick(mapping)
-                left, right = (aim if stick == "left" else left,
-                               aim if stick == "right" else right)
+            pressed, left, right = set(), (0.0, 0.0), (0.0, 0.0)
+            desks = [] if self.learning else self._desks_on(slot)
+            if desks:
+                mapping = self.keyboard_mapping(slot)
+                pressed, left, right = keyboard_state(
+                    set().union(*(desk.sources() for desk in desks)), mapping)
+                now = time.monotonic()
+                for desk in desks:
+                    aim = desk.mouse.stick(now, self.mouse_speed)
+                    if aim != (0.0, 0.0):
+                        stick = mouse_stick(mapping)
+                        left, right = (aim if stick == "left" else left,
+                                       aim if stick == "right" else right)
             for pad in self.pads.values():
                 if slot not in self.routes.get(pad.id, ()) or self.learning == pad.id:
                     continue
@@ -594,8 +698,8 @@ class Inputs:
             return pressed, left, right
 
     def close(self) -> None:
-        for device in [*self.keyboards.values(), *self.mice.values(),
-                       *(p.device for p in self.pads.values())]:
+        nodes = [node for desk in self.desks.values() for node in desk.nodes.values()]
+        for device in [*nodes, *(p.device for p in self.pads.values())]:
             try:
                 device.close()          # closing also releases a grab
             except OSError:

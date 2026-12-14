@@ -64,6 +64,16 @@ class Protocol(unittest.TestCase):
 
 
 class Finding(unittest.TestCase):
+    def test_descriptor(self):
+        import hidp
+        descriptor = bytes(range(200))
+        entry = b"\x08\x22\x25" + bytes([len(descriptor)]) + descriptor
+        lists = b"\x35" + bytes([len(entry)]) + entry
+        body = b"\x09\x00\x01\x35\x03\x19\x11\x24\x09\x02\x06\x35" + bytes([len(lists)]) + lists
+        self.assertEqual(hidp.hid_descriptor(b"\x36" + len(body).to_bytes(2, "big") + body),
+                         descriptor)
+        self.assertIsNone(hidp.hid_descriptor(b"\x35\x05\x09\x00\x01\x08\x01"))
+
     def test_is_gamepad(self):
         from bluez import is_gamepad
         for name, device_class, expected in (
@@ -79,11 +89,15 @@ class Inputs(unittest.TestCase):
         self.assertEqual(set(KEYBOARD_MAPPING), {*BUTTONS, *STICK_TARGETS}, "all reachable")
         used = [key for keys in KEYBOARD_MAPPING.values() for key in keys]
         self.assertEqual(len(used), len(set(used)), "no key does two things")
-        pressed, left, right = keyboard_state({e.KEY_L, e.KEY_W, e.KEY_LEFT})
+        pressed, left, right = keyboard_state(
+            {f"key:{k}" for k in (e.KEY_L, e.KEY_W, e.KEY_LEFT)})
         self.assertEqual((pressed, left, right), ({"A"}, (0, 1), (-1, 0)))
 
     def test_layouts(self):
         from inputs import KEYBOARD_LAYOUTS, clean_mapping, mouse_stick
+        halves = [{key for keys in layout.values() for key in keys if ":" in key}
+                  for name, layout in KEYBOARD_LAYOUTS.items() if "half" in name]
+        self.assertFalse(halves[0] & halves[1], "two players share no keys")
         for name, layout in KEYBOARD_LAYOUTS.items():
             self.assertEqual(clean_mapping(layout), layout, name)
             used = [key for target, keys in layout.items() for key in keys]
@@ -97,7 +111,7 @@ class Inputs(unittest.TestCase):
     def test_mouse(self):
         from evdev import ecodes as e
         from types import SimpleNamespace as NS
-        from inputs import Inputs as Shared, Mouse, is_mouse
+        from inputs import Desk, Inputs as Shared, Mouse, is_mouse
         self.assertTrue(is_mouse({e.BTN_LEFT}, [e.REL_X, e.REL_Y]))
         self.assertFalse(is_mouse({e.BTN_LEFT}, []))        # a touchpad
         mouse = Mouse()
@@ -110,13 +124,14 @@ class Inputs(unittest.TestCase):
         self.assertEqual(mouse.stick(10.1), (0.0, 0.0), "centres when it stops")
 
         shared = Shared(log=lambda text: None)
+        desk = shared.desks["m"] = Desk("m", "mouse", "Mouse")
 
         def event(kind, code, value):
-            shared._key(NS(type=kind, code=code, value=value))
+            shared._key(NS(type=kind, code=code, value=value), desk)
 
         event(e.EV_REL, e.REL_X, 50)
         self.assertEqual(shared.state()[2], (0, 0), "belongs to the desktop")
-        shared.captured = shared.want_capture = True
+        shared.captured = shared.want_capture = desk.grabbed = True
         for kind, code, value in ((e.EV_REL, e.REL_X, 50), (e.EV_KEY, e.BTN_LEFT, 1)):
             event(kind, code, value)
         pressed, left, right = shared.state()
@@ -128,19 +143,20 @@ class Inputs(unittest.TestCase):
         self.assertEqual((pressed, right), ({"A"}, (0, 0)))
         self.assertGreater(left[0], 0.5)
         asked = []
-        shared.on_next_layout = lambda: asked.append(1)
+        shared.on_next_layout = asked.append
         event(e.EV_KEY, e.KEY_F11, 1)
-        self.assertEqual(asked, [1])
+        self.assertEqual(asked, [0])
 
     def test_slots(self):
         from evdev import ecodes as e
         from types import SimpleNamespace as NS
-        from inputs import Inputs as Shared
+        from inputs import Desk, Inputs as Shared
         shared = Shared(log=lambda text: None, slots=2)
-        shared.captured = shared.grabbed = shared.want_capture = True
+        desk = shared.desks["k"] = Desk("k", "keyboard", "Keyboard")
+        shared.captured = shared.want_capture = desk.grabbed = True
 
         def key(code, value):
-            shared._key(NS(type=e.EV_KEY, code=code, value=value))
+            shared._key(NS(type=e.EV_KEY, code=code, value=value), desk)
 
         key(e.KEY_L, 1)
         self.assertEqual([shared.state(i)[0] for i in (0, 1)], [{"A"}, set()])
@@ -151,6 +167,44 @@ class Inputs(unittest.TestCase):
         for code, value in ((e.KEY_2, 1), (e.KEY_2, 0), (e.KEY_LEFTCTRL, 0), (e.KEY_L, 1)):
             key(code, value)
         self.assertEqual([shared.state(i)[0] for i in (0, 1)], [set(), {"A"}])
+
+    def test_several_keyboards(self):
+        from evdev import ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import KEYBOARD, KEYBOARD_LAYOUTS, Desk, Inputs as Shared
+        shared = Shared(log=lambda text: None, slots=2)
+        one, two, mouse = (shared.desks.setdefault(i, Desk(i, kind, i)) for i, kind in (
+            ("one", "keyboard"), ("two", "keyboard"), ("mouse", "mouse")))
+
+        def playing(*held):
+            for desk in shared.desks.values():
+                desk.clear()
+            for desk, code in held:
+                shared._key(NS(type=e.EV_KEY, code=code, value=1), desk)
+            return [shared.state(i)[0] for i in (0, 1)]
+
+        shared.want_capture = True
+        shared._apply_capture()
+        self.assertTrue(shared.captured and one.grabbed and mouse.grabbed)
+        self.assertEqual(playing((one, e.KEY_L), (two, e.KEY_I)), [{"A", "X"}, set()])
+        shared.route(1, "two", "mouse")             # a controller of their own
+        self.assertEqual(playing((one, e.KEY_L), (two, e.KEY_I), (mouse, e.BTN_LEFT)),
+                         [{"A"}, {"X", "ZR"}])
+        shared.route(0, None)                       # the first goes back to typing
+        shared._apply_capture()
+        self.assertEqual((one.grabbed, two.grabbed), (False, True))
+        self.assertEqual(playing((one, e.KEY_L)), [set(), set()])
+        # One keyboard, two players.
+        shared.route(0, KEYBOARD)
+        shared.route(1, KEYBOARD)
+        shared._apply_capture()
+        shared.set_mappings({"keyboard": KEYBOARD_LAYOUTS["Two players: left half"],
+                             "keyboard:2": KEYBOARD_LAYOUTS["Two players: right half"]})
+        self.assertEqual(playing((one, e.KEY_H), (one, e.KEY_K)), [{"A"}, {"B"}])
+        shared.route(0, None)
+        shared.route(1, None)
+        shared._apply_capture()
+        self.assertFalse(shared.captured or one.grabbed, "nothing left to play")
 
     def test_routes(self):
         from inputs import KEYBOARD, Inputs as Shared
@@ -229,13 +283,14 @@ class Inputs(unittest.TestCase):
         self.assertEqual(pad.state()[2], (0, 1))            # second stick, not a trigger
 
     def test_mapping_files(self):
-        from inputs import Inputs as Shared, clean_mapping, source_label
+        from inputs import Desk, Inputs as Shared, clean_mapping, source_label
         self.assertEqual(clean_mapping({"A": ["key:30", 5], "NOPE": ["key:1"], "B": "x"}),
                          {"A": ["key:30"]})
         shared = Shared(log=lambda text: None)
         shared.set_mappings({"keyboard": {"A": ["key:30"]}})
-        shared.captured = True
-        shared.held = {30}
+        desk = shared.desks["k"] = Desk("k", "keyboard", "Keyboard")
+        shared.captured = desk.grabbed = True
+        desk.held = {30}
         self.assertEqual(shared.state()[0], {"A"})
         self.assertEqual(source_label("key:304", "054c:09cc"), "Cross")
         self.assertEqual(source_label("key:30", "keyboard"), "A")

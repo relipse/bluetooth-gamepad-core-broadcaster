@@ -351,6 +351,13 @@ class Adapter:
                 found.append(str(device["Address"]))
         return found
 
+    def gamepad(self, address: str) -> dict | None:
+        """A gamepad paired with this radio, by address. None for a console."""
+        with self.bluetooth.lock:
+            device = self.bluetooth.objects().get(
+                f"{self.path}/dev_{address.replace(':', '_')}", {}).get("org.bluez.Device1")
+        return device if device and device.get("Bonded") and is_gamepad(device) else None
+
     def forget(self, address: str) -> None:
         path = f"{self.path}/dev_{address.replace(':', '_')}"
         with self.bluetooth.lock:
@@ -380,11 +387,17 @@ def is_gamepad(device: dict) -> bool:
 
 
 class Receiver(Adapter):
-    """A radio that wireless gamepads connect to, as on any computer."""
+    """A radio that wireless gamepads connect to, as on any computer.
+
+    It can be `shared` with an Adapter that broadcasts on the same radio, which
+    then decides what it looks like. `playing` says whether that is in a game,
+    when searching would disturb it.
+    """
 
     def open(self) -> None:
         super().open()
-        self._set("Alias", "")
+        if not self.shared:
+            self._set("Alias", "")
 
     def _keep_visible(self) -> bool:
         try:
@@ -398,8 +411,10 @@ class Receiver(Adapter):
             subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True)
             return False
 
-    def __init__(self, bluetooth: Bluetooth, name: str):
+    def __init__(self, bluetooth: Bluetooth, name: str, shared: bool = False,
+                 playing=lambda: False):
         super().__init__(bluetooth, name)
+        self.shared, self.playing = shared, playing
         self.found: dict[str, dict] = {}        # address -> name, status; for display
         self.searching = False
         self._search_until = 0.0
@@ -437,7 +452,7 @@ class Receiver(Adapter):
                         del self.found[address]
                 for path, device in devices:
                     self._handle(path, device, log)
-                self._discover(not connected or time.monotonic() < self._search_until)
+                self._discover(not connected and not self.playing() or time.monotonic() < self._search_until)
             except dbus.DBusException as exc:
                 log(f"wireless: {exc.get_dbus_message()}")
         try:

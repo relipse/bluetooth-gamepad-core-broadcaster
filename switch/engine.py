@@ -1,20 +1,23 @@
 """The hub itself: gamepads in through `Inputs`, controllers out over Bluetooth.
 
-A radio is either sending (it is one Pro Controller) or receiving (wireless
-gamepads connect to it). To support another kind of device later, give `Server`
+Every sending radio is one Pro Controller. One radio may receive wireless gamepads,
+and can send at the same time. To support another kind of device later, give `Server`
 a protocol class with the same methods as `procon.ProController` and advertise
 its name, class and service record from bluez.py.
 """
 
 from __future__ import annotations
 
+import re
 import select
+import socket
 import threading
 import time
 import traceback
 from collections import Counter
 
 import bluez
+import hidp
 from bluez import CONTROL, INTERRUPT, l2cap
 from procon import ProController
 
@@ -42,6 +45,8 @@ class Server:
         self.detail = self.log if verbose else (lambda text: None)
         self.failures: Counter[str] = Counter()
         self.listeners = listeners
+        self.lock = threading.Lock()
+        self.arrived = None             # a console's channels, until picked up
 
     def log(self, text: str) -> None:
         self._log(f"[{self.slot + 1}] {text}")
@@ -53,18 +58,75 @@ class Server:
             if not self.stopping.is_set():    # otherwise just our sockets closing
                 self.log("stopped by an error\n" + traceback.format_exc())
 
+    # -- incoming connections ------------------------------------------------
+
+    def accept(self) -> None:
+        """Runs beside run(), so a gamepad can come back during a game."""
+        half_open: dict[str, dict[int, socket.socket]] = {}
+        while not self.stopping.is_set():
+            try:
+                ready = select.select(self.listeners, [], [], 0.1)[0]
+                for listener in ready:
+                    channel, (address, *_) = listener.accept()
+                    psm = CONTROL if listener is self.listeners[0] else INTERRUPT
+                    self.detail(f"channel {psm} opened by {address}")
+                    channels = half_open.setdefault(address, {})
+                    if psm in channels:
+                        channels[psm].close()
+                    channels[psm] = channel
+                    if len(channels) == 2:
+                        del half_open[address]
+                        self.connected(channels[CONTROL], channels[INTERRUPT], address)
+            except (OSError, ValueError) as exc:
+                if not self.stopping.is_set():
+                    self.log(f"connection failed: {exc}")
+                    self.stopping.wait(0.5)
+
+    def connected(self, control, interrupt, address: str) -> None:
+        pad = self.adapter.gamepad(address)
+        if pad:
+            self.attach(control, interrupt, address, pad)
+        elif self.enabled:
+            self.keep((control, interrupt, address))
+        else:
+            # A paired computer reconnects by itself. Turn it away, or it would
+            # believe it had a working controller.
+            control.close()
+            interrupt.close()
+
+    def keep(self, channels) -> None:
+        with self.lock:
+            old, self.arrived = self.arrived, channels
+        if old:
+            old[0].close()
+            old[1].close()
+
+    def attach(self, control, interrupt, address: str, pad: dict) -> None:
+        name = str(pad.get("Alias", address))
+        try:
+            descriptor = hidp.stored_descriptor(self.adapter.address, address)
+            if not descriptor:
+                raise OSError("no stored description of it; pair it again")
+            ids = re.match(r"\w+:v(\w{4})p(\w{4})d(\w{4})", str(pad.get("Modalias", "")))
+            hidp.attach(control, interrupt, descriptor, name,
+                        *(int(n, 16) for n in (ids.groups() if ids else "000")))
+            self._log(f"{name} reconnected")
+        except OSError as exc:
+            self._log(f"{name} could not reconnect: {exc}")
+        finally:
+            control.close()             # the kernel has its own hold on them
+            interrupt.close()
+
+    # -- the controller ------------------------------------------------------
+
     def run(self) -> None:
         while not self.stopping.is_set():
             if not self.enabled:
                 self.state = "off"
                 self.adapter.hide()
                 while not self.enabled:
-                    if self.stopping.is_set():
+                    if self.stopping.wait(0.1):
                         return
-                    # A paired computer reconnects by itself. Turn it away, or
-                    # it would believe it had a working controller.
-                    for listener in select.select(self.listeners, [], [], 0.1)[0]:
-                        listener.accept()[0].close()
             channels = self.wait_for_console()
             if channels is None:
                 continue
@@ -95,7 +157,6 @@ class Server:
         self.log("waiting. On the console: Controllers > Change Grip/Order")
         if known:
             self.log("already paired with a console: press any controller button to reconnect")
-        half_open: dict[int, tuple[socket.socket, str]] = {}
         next_check = next_try = 0.0
         was_visible = None
         while self.enabled and not self.stopping.is_set():
@@ -106,19 +167,14 @@ class Server:
                     self.log("visible to consoles" if visible else "radio is off; turning it back on")
                     was_visible = visible
                 next_check = now + 2
-            ready = select.select(self.listeners, [], [], 0.02)[0]
-            for listener in ready:
-                channel, (address, *_) = listener.accept()
-                psm = CONTROL if listener is self.listeners[0] else INTERRUPT
-                self.detail(f"channel {psm} opened by {address}")
-                if psm in half_open:
-                    half_open[psm][0].close()
-                half_open[psm] = (channel, address)
-            if len(half_open) == 2:
-                return half_open[CONTROL][0], half_open[INTERRUPT][0], half_open[INTERRUPT][1]
+            time.sleep(0.02)
+            with self.lock:
+                channels, self.arrived = self.arrived, None
+            if channels:
+                return channels
             # Like a real controller, only call the console when a button is
             # pressed: calling it wakes it up.
-            if known and not half_open and now >= next_try and self.inputs.state(self.slot)[0]:
+            if known and now >= next_try and self.inputs.state(self.slot)[0]:
                 channels = self.reconnect(known)
                 if channels:
                     return channels
@@ -227,6 +283,7 @@ class Engine:
     def start(self, senders: list[dict], receiver: dict | None = None,
               enabled: bool = True) -> None:
         """Take over Bluetooth. Both arguments are entries of bluez.radios().
+        The receiver may be one of the senders as well.
 
         With enabled=False nothing is broadcast until a server is enabled.
         """
@@ -243,7 +300,11 @@ class Engine:
                 self.servers[-1].enabled = enabled
                 self.log(f"controller {len(self.servers)} is {radio['label']} ({radio['name']})")
             if receiver:
-                self.receiver = bluez.Receiver(self.bluetooth, receiver["name"])
+                twin = next((s for s in self.servers
+                             if s.adapter.address == receiver["address"]), None)
+                self.receiver = bluez.Receiver(
+                    self.bluetooth, receiver["name"], twin is not None,
+                    lambda: twin is not None and twin.state in ("setup", "ready"))
                 self.receiver.open()
                 self.log(f"wireless gamepads connect to {receiver['label']} ({receiver['name']})")
             self.bluetooth.settle([s.adapter for s in self.servers]
@@ -254,6 +315,7 @@ class Engine:
             self.inputs.set_slots(len(self.servers))
             for server in self.servers:
                 self._run(server.run_logged)
+                self._run(server.accept)
         except BaseException:
             self.stop()
             raise

@@ -53,16 +53,19 @@ own limit. Raise the camera sensitivity in the game first, then the mouse speed.
 
 ## How many controllers
 
-One per Bluetooth radio, with no limit in the program (a Switch accepts 8). A
-radio either broadcasts one controller or receives wireless gamepads. With a
-built-in radio and one dongle that means either:
+One for each Bluetooth radio, with no limit in the program (a Switch accepts 8): a
+laptop alone gives one, with one USB dongle two, with three dongles four. Every
+radio appears to the console as its own Pro Controller.
 
-- wireless gamepads in, one controller out (the default), or
-- USB gamepads only, two controllers out: under *Advanced*, set *Wireless
-  controllers connect through* to *Nothing*.
+Wireless gamepads connect to the built-in radio, which broadcasts a controller as
+well. If gamepads lag or drop out, turn that off under *Advanced*, or plug them in
+by USB. While the hub is on, Bluetooth audio on the laptop is paused.
 
-Four wireless gamepads to four controllers takes the built-in radio and four
-dongles. While the hub is on, Bluetooth audio on the laptop is paused.
+Each controller takes its own gamepad, keyboard or mouse. With several keyboards or
+mice connected, each is listed by name ("... only") and F12 takes only the ones that
+play a controller. Each controller has its own key layout, so two people can share
+one keyboard: give both controllers *Keyboard and mouse* and pick the two *Two
+players* layouts.
 
 ## Code
 
@@ -74,6 +77,7 @@ dongles. While the hub is on, Bluetooth audio on the laptop is paused.
 | `switch/procon.py` | Pro Controller protocol. Another kind of device needs another of these |
 | `switch/bluez.py` | taking over Bluetooth, and giving it back |
 | `switch/inputs.py` | reading, routing and remapping gamepads and keyboard |
+| `switch/hidp.py` | hands a gamepad that reconnects to a shared radio to the kernel |
 | `switch/switch_controller.py` | command line version |
 | `switch/build_deb.sh` | builds the package |
 
@@ -89,13 +93,17 @@ dongles. While the hub is on, Bluetooth audio on the laptop is paused.
   broadcast and reaches the stand-in console.
 - A MacBook Pro recognises it and completes the full Pro Controller setup.
 
+- 1.3, installed: a simulated PS4 pad and a separate simulated keyboard played two
+  stand-in consoles at once. A wireless gamepad paired with, and later came back to,
+  a radio that was also advertising a controller.
 - Keyboard and mouse: virtual devices through the real input path, without a
   console.
 
 - A real DualShock 4 in pairing mode was found, paired and broadcast by 1.2.1 with
   nothing clicked.
 
-Not yet confirmed: a real Switch or Switch 2, real PS5/Xbox pads, and button
+Not yet confirmed: a real Switch or Switch 2, one radio carrying a wireless gamepad
+and a console at the same moment, real PS5/Xbox pads, and button
 input on the Mac.
 
 # Findings
