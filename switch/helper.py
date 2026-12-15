@@ -28,6 +28,7 @@ import traceback
 import bluez
 import dongle
 import hidp
+import lights
 import wired
 from engine import Engine
 from inputs import Inputs
@@ -80,7 +81,15 @@ class Helper:
         self.wired = wired.Wired(log)
         self.dead: list[dict] = []      # controllers on a cable that give no input
         self.unused = 0                 # radios plugged in during a game, not in use yet
+        self.lights = lights.Lights()
         self.closing = False
+
+    def show_lights(self) -> None:
+        """Yellowish green once here, green once its player is on the Switch."""
+        servers = list(self.engine.servers) if self.hub else []
+        self.lights.update({node: any(slot < len(servers) and servers[slot].state == "ready"
+                                      for slot in slots)
+                            for node, slots in self.inputs.playstation().items()})
 
     def choose_receiver(self) -> None:
         """Receive wireless gamepads on the radio most of them were paired with, else
@@ -299,6 +308,7 @@ class Helper:
                     self.check_radios()
                 self.automate()
                 if now >= next_state:
+                    self.show_lights()
                     next_state = now + 0.1
                     state = self.state()
                     if state != shown:
@@ -309,6 +319,7 @@ class Helper:
         finally:
             self.closing = True
             reader.join(2)
+            self.lights.let_go()
             self.inputs.close()
             self.engine.stopping.set()
             self.jobs.put(("", None))

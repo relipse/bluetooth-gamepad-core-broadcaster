@@ -131,6 +131,12 @@ says so, and **Start it** starts it if it is another.
 **Help > Copy a report for help** copies what Linux sees of every controller and
 dongle, and what has happened, without serial numbers or Bluetooth addresses.
 
+## The light on a PlayStation controller
+
+It turns yellowish green when the hub has the controller, and green once the Pro
+Controller it plays is connected to the Switch. When the hub closes it goes back to
+dim blue.
+
 ## Controllers that do not come back
 
 Press the Home or PS button once. A wireless controller calls only the radio it was last

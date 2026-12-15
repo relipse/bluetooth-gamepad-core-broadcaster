@@ -780,6 +780,47 @@ class Inputs(unittest.TestCase):
         self.assertEqual(source_label("key:30", "keyboard"), "A")
 
 
+class Lights(unittest.TestCase):
+    def test_light_bar(self):
+        import tempfile
+        from pathlib import Path
+        import lights
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def pad(event, names):
+                hid = root / f"devices/{event}/hid"
+                (hid / "input").mkdir(parents=True)
+                (root / "class/input").mkdir(parents=True, exist_ok=True)
+                (root / f"class/input/{event}").mkdir()
+                (root / f"class/input/{event}/device").symlink_to(hid / "input")
+                (hid / "input/device").symlink_to(hid)
+                for name, files in names.items():
+                    (hid / "leds" / name).mkdir(parents=True)
+                    for file, value in files.items():
+                        (hid / "leds" / name / file).write_text(value)
+                return hid / "leds"
+            new = pad("event5", {"0005:054C:09CC.0001:rgb:indicator": {
+                "max_brightness": "255", "multi_index": "red green blue",
+                "multi_intensity": "0 0 64", "brightness": "255"},
+                "0005:054C:09CC.0001:white:player-1": {"max_brightness": "1", "brightness": "0"}})
+            old = pad("event6", {f"0003:054C:05C4.0002:{c}": {"max_brightness": "255",
+                                                               "brightness": "0"}
+                                 for c in ("red", "green", "blue", "global")})
+            shown = lights.Lights(root)
+            shown.update({"/dev/input/event5": False, "/dev/input/event6": True})
+            bar = new / "0005:054C:09CC.0001:rgb:indicator"
+            self.assertEqual((bar / "multi_intensity").read_text(), "180 255 0")
+            self.assertEqual((new / "0005:054C:09CC.0001:white:player-1/brightness").read_text(), "0")
+            self.assertEqual([(old / f"0003:054C:05C4.0002:{c}/brightness").read_text()
+                              for c in ("red", "green", "blue")], ["0", "255", "0"])
+            shown.update({"/dev/input/event5": True})
+            self.assertEqual((bar / "multi_intensity").read_text(), "0 255 0")
+            self.assertEqual(list(shown.shown), ["/dev/input/event5"])
+            shown.update({"/dev/input/event9": False})        # no light to set: no error
+            shown.let_go()
+
+
 class Report(unittest.TestCase):
     def test_report(self):
         import tempfile

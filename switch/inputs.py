@@ -698,6 +698,12 @@ class Inputs:
                      for path, pad in self.pads.items()},
                     {path for desk in self.desks.values() for path in desk.nodes})
 
+    def playstation(self) -> dict[str, set[int]]:
+        """For lights.py: PlayStation controllers by device node, and the controllers they play."""
+        with self.lock:
+            return {path: set(self.routes.get(pad.id, ())) for path, pad in self.pads.items()
+                    if pad.device.info.vendor == SONY}
+
     def _scan(self) -> None:
         self._next_scan = time.monotonic() + 2
         paths = set(evdev.list_devices())
