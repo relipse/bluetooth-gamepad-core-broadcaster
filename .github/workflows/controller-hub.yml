@@ -1,6 +1,7 @@
 name: Controller Hub, single file
 
-# Adds one self-contained Linux program to each Controller Hub release.
+# Makes each Controller Hub release from its tag: the .deb package and one
+# self-contained Linux program. Pushing the tag is all a release takes.
 
 on:
   push:
@@ -51,10 +52,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: controller-hub
+      - name: Build the package
+        run: sh switch/build_deb.sh "${GITHUB_REF_NAME#controller-hub-v}"
       - run: |
+          version=${GITHUB_REF_NAME#controller-hub-v}
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes ""
-          gh release upload "$GITHUB_REF_NAME" Controller-Hub-linux-x86_64 --clobber
+            gh release create "$GITHUB_REF_NAME" --title "Controller Hub $version" \
+              --notes "$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")"
+          gh release edit "$GITHUB_REF_NAME" --title "Controller Hub $version"
+          gh release upload "$GITHUB_REF_NAME" --clobber Controller-Hub-linux-x86_64 \
+            "dist/kinsman-controller-hub_${version}_all.deb"
