@@ -19,6 +19,8 @@ MAKERS = {"057e", "2dc8"}               # Nintendo and 8BitDo make only controll
 NAMES = re.compile(r"game ?pad|joystick|joypad|game controller|^wireless controller|dualsense", re.I)
 DRIVERS = {"054c": ("hid_playstation", "hid_sony"), "057e": ("hid_nintendo",)}
 PATIENCE = 4.0                          # seconds a controller may take to start by itself
+# While this is 1, Linux gives every HID device its plain driver.
+PLAIN = "module/hid/parameters/ignore_special_drivers"
 
 
 def modprobe(name: str) -> None:
@@ -89,15 +91,19 @@ class Wired:
             if own & (pads.keys() | others) or now - self.seen[plug] < PATIENCE:
                 continue
             refused = [hid for hid in self._hids(usb) if not (hid / "driver").exists()]
-            if vendor == "054c" and refused and any(
-                    wireless and at == profile for at, wireless in pads.values()):
-                continue                # Linux keeps to its Bluetooth, where it plays
+            # Linux turns a PlayStation controller's cable away while the same one is on
+            # Bluetooth, where it plays. But it may be another of the same model.
+            twin = vendor == "054c" and bool(refused) and any(
+                wireless and at.startswith(profile) for at, wireless in pads.values())
             if plug not in self.tried:
                 self.tried.add(plug)
-                self.log(f"{name} gives no input; trying to start it")
-                self._start(usb, vendor, product, refused)
+                self.log(f"{name} gives no input" + (
+                    "; it may be one that plays over Bluetooth" if twin else
+                    "; trying to start it"))
+                if not twin:
+                    self._start(usb, vendor, product, refused)
             dead.append({"id": f"usb/{usb.name}", "name": name, "model": name,
-                         "profile": profile, "problem": usb.name})
+                         "profile": profile, "problem": usb.name, "twin": twin})
         for plug in self.seen.keys() - present:
             del self.seen[plug]
             self.tried.discard(plug)
@@ -121,6 +127,33 @@ class Wired:
         for hid in refused:
             if not (hid / "driver").exists():
                 write(self.sys / "bus/hid/drivers_probe", hid.name)
+        self._plain([hid for hid in self._hids(usb) if not (hid / "driver").exists()])
+
+    def _plain(self, stuck: list[Path]) -> None:
+        """Last resort: the plain HID driver. Clones of PlayStation and Nintendo
+        controllers often fail the checks of their proper driver, and then give
+        nothing at all; the plain one reads their buttons all the same."""
+        switch = self.sys / PLAIN
+        if not stuck or not switch.exists():
+            return
+        try:
+            before = switch.read_text().strip()
+        except OSError:
+            return
+        write(switch, "1")
+        try:
+            for hid in stuck:
+                write(self.sys / "bus/hid/drivers_probe", hid.name)
+        finally:
+            write(switch, before or "0")
+        if any((hid / "driver").exists() for hid in stuck):
+            self.log("started it with Linux's plain controller driver")
+
+    def start_plain(self, name: str) -> None:
+        """At the user's word: start a controller with the plain driver."""
+        if re.fullmatch(r"\d+-[\d.]+", name):
+            usb = self.sys / "bus/usb/devices" / name
+            self._plain([hid for hid in self._hids(usb) if not (hid / "driver").exists()])
 
     def replug(self, name: str) -> None:
         """As if the cable were pulled out and put back."""

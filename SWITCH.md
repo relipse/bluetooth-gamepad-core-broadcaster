@@ -122,6 +122,15 @@ A controller that is plugged in but sends no buttons gets a tab with a red light
 hub tries to start it by itself; **Reconnect it** does what pulling the cable out and in
 does. With no tab at all, the computer does not see it: the cable may only charge.
 
+Cheap copies of PlayStation and Nintendo controllers often fail the checks of Linux's
+own driver for them, and then send nothing. The hub then starts them with Linux's plain
+controller driver, and sets up their buttons to match. A PlayStation controller of the
+same model as one already playing over Bluetooth may be that one, charging; its tab
+says so, and **Start it** starts it if it is another.
+
+**Help > Copy a report for help** copies what Linux sees of every controller and
+dongle, and what has happened, without serial numbers or Bluetooth addresses.
+
 ## Controllers that do not come back
 
 Press the Home or PS button once. A wireless controller calls only the radio it was last

@@ -9,7 +9,7 @@ With `auto` on, which it is at first, it looks for wireless gamepads by itself
 and broadcasts every controller that has a gamepad.
 
 Commands: broadcast {slot, on} | route {slot, device, mouse} | receive {radio} | share {on}
-          search | auto {on} | hub_off | use_radios | replug {usb} | capture {on} | learn {device} | mappings {mappings}
+          search | auto {on} | hub_off | use_radios | replug {usb} | plain {usb} | capture {on} | learn {device} | mappings {mappings}
           mouse {speed}
 Events:   state {...} | log {text} | learned {device, source} | next_layout {slot}
 """
@@ -211,6 +211,9 @@ class Helper:
         elif kind == "replug":
             self.jobs.put(("Reconnecting the controller",
                            lambda: self.wired.replug(str(message["usb"]))))
+        elif kind == "plain":
+            self.jobs.put(("Starting the controller",
+                           lambda: self.wired.start_plain(str(message["usb"]))))
         elif kind == "use_radios":
             self.jobs.put(("Adding the new dongle", self.use_radios))
         elif kind == "auto":

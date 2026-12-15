@@ -242,7 +242,8 @@ class Wired(unittest.TestCase):
                 self.assertEqual([d["problem"] for d in check.check(working, set())], ["1-3"])
                 self.assertEqual(loaded, [], "tried only once")
                 working["/dev/input/event8"] = ("054c:09cc", True)
-                self.assertEqual(check.check(working, set()), [], "it plays by Bluetooth")
+                self.assertEqual([d["twin"] for d in check.check(working, set())], [True],
+                                 "perhaps it plays by Bluetooth, perhaps it is another")
                 check.replug("../../x")
                 check.replug("1-3")
                 self.assertEqual((sony.parents[1] / "authorized").read_text(), "1")
@@ -250,7 +251,90 @@ class Wired(unittest.TestCase):
                                  "the other is given time again")
 
 
+    def test_plain_driver(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import wired
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            part = root / "bus/usb/devices/1-4/1-4:1.0"
+            hid = part / "0003:054C:05C4.0002"
+            hid.mkdir(parents=True)
+            for file, value in (("idVendor", "054c"), ("idProduct", "05c4"), ("devnum", "3"),
+                                ("product", "Wireless Controller")):
+                (part.parent / file).write_text(value)
+            (hid / "report_descriptor").write_bytes(b"\x05\x01\x09\x05")
+            (root / "bus/hid").mkdir(parents=True)
+            (root / "class/input").mkdir(parents=True)
+            switch = root / wired.PLAIN
+            switch.parent.mkdir(parents=True)
+            switch.write_text("0\n")
+            probed = []
+
+            def write(path, text):      # what the kernel would do
+                probed.append((path.name, text, switch.read_text().strip()))
+                if path.name == "drivers_probe" and switch.read_text().strip() == "1":
+                    (hid / "driver").mkdir()
+                if path == switch:
+                    switch.write_text(text)
+            lines = []
+            check = wired.Wired(lines.append, root, lambda name: None)
+            with mock.patch("wired.time") as clock, mock.patch("wired.write", write):
+                clock.monotonic.return_value = 100.0
+                check.check({}, set())
+                clock.monotonic.return_value = 105.0
+                check.check({}, set())
+            self.assertIn(("drivers_probe", hid.name, "1"), probed)
+            self.assertEqual(switch.read_text(), "0", "put back for everything else")
+            self.assertTrue((hid / "driver").exists())
+            self.assertIn("plain", lines[-1])
+
+
 class Inputs(unittest.TestCase):
+    def test_plain_playstation(self):
+        from evdev import AbsInfo, ecodes as e
+        from types import SimpleNamespace as NS
+        from inputs import Gamepad, source_label
+        stick, trig = AbsInfo(128, 0, 255, 0, 0, 0), AbsInfo(0, 0, 255, 0, 0, 0)
+        axes = [(a, stick) for a in (e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RZ)]
+        axes += [(e.ABS_RX, trig), (e.ABS_RY, trig), (e.ABS_HAT0X, AbsInfo(0, -1, 1, 0, 0, 0))]
+        keys = list(range(e.BTN_SOUTH, e.BTN_SOUTH + 14))
+        pad = Gamepad(NS(name="Wireless Controller", uniq="", phys="usb-2", path="",
+                         info=NS(vendor=0x054C, product=0x05C4), active_keys=lambda: [e.BTN_EAST],
+                         capabilities=lambda: {e.EV_ABS: axes, e.EV_KEY: keys}), "hid-generic")
+        self.assertEqual(pad.profile, "054c:05c4:plain")
+        self.assertEqual(pad.state()[0], {"A"}, "Cross is A, as on a proper one")
+        pad.feed(NS(type=e.EV_ABS, code=e.ABS_RZ, value=0))
+        pad.feed(NS(type=e.EV_ABS, code=e.ABS_RY, value=255))
+        pad.feed(NS(type=e.EV_KEY, code=e.BTN_TR, value=1))
+        self.assertEqual(pad.state()[0], {"A", "ZR"})
+        self.assertEqual(pad.state()[2], (0, 1), "Z and RZ are the right stick")
+        self.assertEqual(source_label("key:305", pad.profile), "Cross")
+        self.assertEqual(pad.name, "PS4 controller")
+
+    def test_odd_device(self):
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        import inputs
+        from evdev import AbsInfo, ecodes as e
+
+        def broken():
+            raise ValueError("strange")
+        good = NS(path="b", name="Pad", uniq="", phys="usb-b", close=lambda: None,
+                  info=NS(vendor=1, product=2, bustype=3), active_keys=lambda: [],
+                  capabilities=lambda: {e.EV_KEY: [e.BTN_SOUTH],
+                                        e.EV_ABS: [(e.ABS_X, AbsInfo(0, -9, 9, 0, 0, 0))]})
+        there = {"a": NS(path="a", capabilities=broken, close=lambda: None), "b": good}
+        lines = []
+        shared = inputs.Inputs(log=lines.append, slots=2)
+        with (mock.patch.object(inputs.evdev, "list_devices", lambda: list(there), create=True),
+              mock.patch.object(inputs.evdev, "InputDevice", there.get),
+              mock.patch.object(inputs.Inputs, "_made", staticmethod(lambda path: 1))):
+            shared._scan()
+        self.assertEqual(list(shared.pads), ["b"], "the odd one does not hide the rest")
+        self.assertTrue(any("skipped a" in line for line in lines))
+
     def test_found_again(self):
         from types import SimpleNamespace as NS
         from unittest import mock
@@ -694,6 +778,30 @@ class Inputs(unittest.TestCase):
         self.assertEqual(shared.state()[0], {"A"})
         self.assertEqual(source_label("key:304", "054c:09cc"), "Cross")
         self.assertEqual(source_label("key:30", "keyboard"), "A")
+
+
+class Report(unittest.TestCase):
+    def test_report(self):
+        import tempfile
+        from pathlib import Path
+        import report
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "proc/bus/input").mkdir(parents=True)
+            (root / "proc/bus/input/devices").write_text(
+                'I: Bus=0003 Vendor=054c Product=05c4 Version=8111\n'
+                'N: Name="Wireless Controller"\nU: Uniq=aa:bb:cc:dd:ee:ff\n'
+                'H: Handlers=event5 js0\n\n')
+            part = root / "sys/bus/usb/devices/1-2/1-2:1.0"
+            (part / "0003:054C:05C4.0001").mkdir(parents=True)
+            (part / "0003:054C:05C4.0001/report_descriptor").write_bytes(b"")
+            (part.parent / "idVendor").write_text("054c")
+            (part.parent / "idProduct").write_text("05c4")
+            text = report.build("12:00 found 11:22:33:44:55:66\n", root)
+        self.assertIn("Wireless Controller (054c:05c4, USB) event5 js0", text)
+        self.assertIn("HID 0003:054C:05C4.0001: NO DRIVER", text)
+        self.assertNotIn("aa:bb", text)
+        self.assertNotIn("11:22", text)
 
 
 class Dongle(unittest.TestCase):

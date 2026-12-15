@@ -178,6 +178,23 @@ MODELS = {
     "057e:2007": "Joy-Con (R)", "057e:200e": "Joy-Con grip",
     "057e:2069": "Switch 2 Pro Controller",
 }
+# A PlayStation controller run by Linux's plain HID driver, as a clone the proper
+# driver turns away is: its buttons in the order the controller itself numbers them.
+PLAIN = ":plain"
+PLAIN_SONY_NAMES = {
+    "key:304": "Square", "key:305": "Cross", "key:306": "Circle", "key:307": "Triangle",
+    "key:308": "L1", "key:309": "R1", "key:310": "L2", "key:311": "R2",
+    "key:312": "Share", "key:313": "Options", "key:314": "L3", "key:315": "R3",
+    "key:316": "PS", "key:317": "Touchpad click", "abs:3+": "L2", "abs:4+": "R2",
+}
+PLAIN_SONY_MAPPING = {     # by position, as GAMEPAD_MAPPING
+    "B": _keys(e.BTN_EAST), "A": _keys(e.BTN_C), "X": _keys(e.BTN_NORTH), "Y": _keys(e.BTN_SOUTH),
+    "L": _keys(e.BTN_WEST), "R": _keys(e.BTN_Z),
+    "ZL": _keys(e.BTN_TL) + [f"abs:{e.ABS_RX}+"], "ZR": _keys(e.BTN_TR) + [f"abs:{e.ABS_RY}+"],
+    "MINUS": _keys(e.BTN_TL2), "PLUS": _keys(e.BTN_TR2), "HOME": _keys(e.BTN_MODE),
+    "LS": _keys(e.BTN_SELECT), "RS": _keys(e.BTN_START), "CAPTURE": _keys(e.BTN_THUMBL),
+    **{way: GAMEPAD_MAPPING[way] for way in ("UP", "DOWN", "LEFT", "RIGHT")},
+}
 COMMON_NAMES = {
     "abs:16-": "D-pad left", "abs:16+": "D-pad right",
     "abs:17-": "D-pad up", "abs:17+": "D-pad down",
@@ -196,8 +213,10 @@ def source_label(source: str, profile: str) -> str:
     """What is printed on the control, as far as that can be known."""
     if source in TOUCH:
         return f"Touchpad {source.partition(':')[2]}"
-    if profile.startswith(f"{SONY:04x}:") and source in SONY_NAMES:
-        return SONY_NAMES[source]
+    if profile.startswith(f"{SONY:04x}:"):
+        names = PLAIN_SONY_NAMES if profile.endswith(PLAIN) else SONY_NAMES
+        if source in names:
+            return names[source]
     if source in MOUSE_NAMES:
         return MOUSE_NAMES[source]
     if source in COMMON_NAMES:
@@ -364,6 +383,12 @@ def is_touchpad(vendor: int, keys: set[int], axes: list) -> bool:
     return vendor == SONY and {e.BTN_LEFT, e.BTN_TOUCH} <= keys and e.ABS_X in dict(axes)
 
 
+def driver_of(path: str, sys: str = "/sys") -> str:
+    """The kernel driver behind an input device, such as "hid-playstation"."""
+    driver = f"{sys}/class/input/{os.path.basename(path)}/device/device/driver"
+    return os.path.basename(os.path.realpath(driver)) if path and os.path.exists(driver) else ""
+
+
 def is_gamepad(keys: set[int], axes: list) -> bool:
     if e.BTN_SOUTH in keys:
         return True
@@ -374,17 +399,25 @@ def is_gamepad(keys: set[int], axes: list) -> bool:
 
 
 class Gamepad:
-    def __init__(self, device: evdev.InputDevice):
+    def __init__(self, device: evdev.InputDevice, driver: str | None = None):
         self.device = device
-        self.profile = f"{device.info.vendor:04x}:{device.info.product:04x}"
-        self.name = MODELS.get(self.profile, device.name)
+        usb_id = f"{device.info.vendor:04x}:{device.info.product:04x}"
+        if driver is None:
+            driver = driver_of(device.path)
+        plain = device.info.vendor == SONY and driver == "hid-generic"
+        # Its buttons differ, so its mapping is kept apart.
+        self.profile = usb_id + (PLAIN if plain else "")
+        self.name = MODELS.get(usb_id, device.name or "Controller")
         # The same pad keeps this when it sleeps and comes back.
-        self.id = f"{self.profile}/{device.uniq.lower() or device.phys or device.path}"
+        self.id = f"{self.profile}/{(device.uniq or '').lower() or device.phys or device.path}"
         self.info = dict(device.capabilities().get(e.EV_ABS, []))
         self.keys = set(device.active_keys())
         self.axes = {code: info.value for code, info in self.info.items()}
         # Pads with no RX/RY use Z/RZ as the right stick, not as triggers.
-        if e.ABS_RX in self.info:
+        if plain:
+            self.right_axes = (e.ABS_Z, e.ABS_RZ)
+            self.triggers = [a for a in (e.ABS_RX, e.ABS_RY) if a in self.info]
+        elif e.ABS_RX in self.info:
             self.right_axes = (e.ABS_RX, e.ABS_RY)
             self.triggers = [a for a in (e.ABS_Z, e.ABS_RZ) if a in self.info]
         else:
@@ -392,7 +425,8 @@ class Gamepad:
         self.triggers += [a for a in (e.ABS_BRAKE, e.ABS_GAS) if a in self.info]
         # A PS4 pad reports L2 twice, as a button and as an axis. Counting both
         # would leave half of it behind when the trigger is remapped.
-        self.hidden_keys = {e.BTN_TL2, e.BTN_TR2} if self.triggers else set()
+        self.hidden_keys = ({e.BTN_TL, e.BTN_TR} if plain else {e.BTN_TL2, e.BTN_TR2}
+                            ) if self.triggers else set()
         keys = set(device.capabilities().get(e.EV_KEY, []))
         numbered = e.BTN_TRIGGER in keys and e.BTN_SOUTH not in keys
         self.available = sorted(
@@ -400,8 +434,9 @@ class Gamepad:
             | {f"abs:{a}+" for a in self.triggers}
             | {f"abs:{a}{sign}" for a in (e.ABS_HAT0X, e.ABS_HAT0Y) if a in self.info
                for sign in "+-"})
-        self.default_mapping = {
-            k: list(v) for k, v in (NUMBERED_MAPPING if numbered else GAMEPAD_MAPPING).items()}
+        self.default_mapping = {k: list(v) for k, v in (
+            PLAIN_SONY_MAPPING if plain else NUMBERED_MAPPING if numbered else GAMEPAD_MAPPING
+        ).items()}
         if device.info.vendor == 0x045E or "box" in device.name.lower():
             # The Xbox drivers report X and Y by label, which lands them on
             # each other's positions.
@@ -413,7 +448,7 @@ class Gamepad:
         self.touch: evdev.InputDevice | None = None
         self.touch_grabbed = False      # taken from the desktop, where it moves the pointer
         self.let_go_of_touch()
-        if device.info.vendor == SONY:
+        if device.info.vendor == SONY and not plain:
             # The one button a PlayStation controller otherwise lacks.
             self.default_mapping["CAPTURE"] = self.default_mapping["CAPTURE"] + list(TOUCH)
 
@@ -691,10 +726,17 @@ class Inputs:
                                        capabilities.get(e.EV_REL, [])):
                     self._add_desk(device, kind)
                 else:
+                    if keys and capabilities.get(e.EV_ABS):
+                        self.log(f"not used, as it does not look like a controller: {device.name} "
+                                 f"({device.info.vendor:04x}:{device.info.product:04x}, "
+                                 f"{len(keys)} buttons)")
                     device.close()
                     self._ignored[path] = self._made(path)
             except OSError:
                 continue                # vanished or not ready; next scan
+            except Exception as exc:    # one odd device must not hide all the others
+                self.log(f"skipped {path}: {type(exc).__name__}: {exc}")
+                self._ignored[path] = self._made(path)
         for device in touchpads:
             pad = next((p for p in self.pads.values() if device.uniq and not p.touch
                         and p.device.uniq == device.uniq), None)

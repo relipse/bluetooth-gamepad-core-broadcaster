@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 )
 
 import dongle
+import report
 import update
 from about import GAMES, TESTIMONY
 from inputs import (KEYBOARD, KEYBOARD_LAYOUTS, KEYBOARD_MAPPING, STICK_TARGETS, TOUCH, clean_mapping,
@@ -705,9 +706,18 @@ class SpareCard(QFrame):
         problem = device.get("problem")
         self.use.setVisible(bool(problem or state.get("unused")))
         self.use.setEnabled(not state["busy"])
-        self.use.setText("Reconnect it" if problem else "Use the new dongle now")
-        self.command = ("replug", {"usb": problem}) if problem else ("use_radios", {})
+        twin = bool(device.get("twin"))
+        self.use.setText("Start it" if twin else "Reconnect it" if problem else
+                         "Use the new dongle now")
+        self.command = (("plain" if twin else "replug", {"usb": problem}) if problem
+                        else ("use_radios", {}))
         name = html.escape(device["name"])
+        if twin:
+            self.text.setText(
+                f"<b>{name} is plugged in, but Linux is not reading it.</b> If it is a "
+                "controller that already plays over Bluetooth, it is only charging: ignore "
+                "this tab. If it is another controller, click Start it.")
+            return
         if problem:
             self.text.setText(
                 f"<b>{name} is plugged in, but sends no buttons.</b> Press its Home or PS button. "
@@ -1314,6 +1324,7 @@ class Hub(QMainWindow):
                              ("Test players", self.test_window)):
             menu.addAction(text).triggered.connect(
                 lambda _=False, window=window: self.show_window(window))
+        menu.addAction("Copy a report for help").triggered.connect(self.copy_report)
         self.help = QPushButton("Help")
         self.help.setMenu(menu)
         top = QHBoxLayout()
@@ -1634,6 +1645,22 @@ class Hub(QMainWindow):
             return
         self.config["mappings"] = {k: v for k, v in mappings.items() if v}
         self.mappings_changed()
+
+    def copy_report(self) -> None:
+        """What Linux sees of the controllers, to paste into a message."""
+        text = report.build(self.log.toPlainText())
+        QApplication.clipboard().setText(text)
+        saved = Path.home() / "controller-hub-report.txt"
+        try:
+            saved.write_text(text + "\n")
+            where = f" It is also saved as {saved}."
+        except OSError:
+            where = ""
+        QMessageBox.information(
+            self, "Report copied",
+            "A report of the controllers and dongles Linux sees, and of what has happened, is "
+            f"copied. Paste it into your message.{where} Serial numbers and Bluetooth "
+            "addresses are left out.")
 
     def show_window(self, window: QDialog) -> None:
         window.show()

@@ -165,6 +165,8 @@ def family(profile: str, name: str = "") -> str:
     vendor = profile.split(":")[0]
     if profile.startswith("keyboard"):
         return "keyboard"
+    if profile.endswith(":plain"):     # buttons in another order; see inputs.PLAIN
+        return "generic"
     if vendor == "045e" or "box" in name.lower():
         return "xbox"
     return {"054c": "playstation", "057e": "nintendo"}.get(vendor, "generic")
