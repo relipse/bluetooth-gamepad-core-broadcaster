@@ -1,6 +1,6 @@
 """The light bar of a PlayStation controller says how far it has got.
 
-Yellowish green: the hub has the controller. Green: the Pro Controller it plays
+Yellowish green: the hub has the controller. Blue: the Pro Controller it plays
 is connected to the Switch. Linux offers the light under /sys, as a single colour
 light (hid-playstation) or as a red, a green and a blue one (hid-sony).
 """
@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 HAS_IT = (180, 255, 0)                  # yellowish green
-ON_SWITCH = (0, 255, 0)
+ON_SWITCH = (0, 0, 255)
 LET_GO = (0, 0, 64)                     # dim blue, as Linux sets at the start
 
 

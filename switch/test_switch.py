@@ -813,9 +813,9 @@ class Lights(unittest.TestCase):
             self.assertEqual((bar / "multi_intensity").read_text(), "180 255 0")
             self.assertEqual((new / "0005:054C:09CC.0001:white:player-1/brightness").read_text(), "0")
             self.assertEqual([(old / f"0003:054C:05C4.0002:{c}/brightness").read_text()
-                              for c in ("red", "green", "blue")], ["0", "255", "0"])
+                              for c in ("red", "green", "blue")], ["0", "0", "255"])
             shown.update({"/dev/input/event5": True})
-            self.assertEqual((bar / "multi_intensity").read_text(), "0 255 0")
+            self.assertEqual((bar / "multi_intensity").read_text(), "0 0 255")
             self.assertEqual(list(shown.shown), ["/dev/input/event5"])
             shown.update({"/dev/input/event9": False})        # no light to set: no error
             shown.let_go()

@@ -85,7 +85,7 @@ class Helper:
         self.closing = False
 
     def show_lights(self) -> None:
-        """Yellowish green once here, green once its player is on the Switch."""
+        """Yellowish green once here, blue once its player is on the Switch."""
         servers = list(self.engine.servers) if self.hub else []
         self.lights.update({node: any(slot < len(servers) and servers[slot].state == "ready"
                                       for slot in slots)
